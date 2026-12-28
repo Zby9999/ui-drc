@@ -1,0 +1,339 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+
+const bin = resolve("bin/ui-drc.mjs");
+const base = resolve(mkdtempSync(".hooks-"));
+const env = { ...process.env, UI_DRC_RUNTIME_DIR: base, UI_DRC_DEBUG: "1" };
+delete env.UI_DRC_URL;
+after(() => {
+  try {
+    execFileSync(process.execPath, [bin, "daemon", "stop"], { env });
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+function cli(cwd, args, input = "", extra = {}) {
+  return new Promise((ok, fail) => {
+    const child = execFile(
+      process.execPath,
+      [bin, ...args],
+      { cwd, env: { ...env, ...extra }, timeout: 9000 },
+      (err, stdout, stderr) => {
+        if (err) fail(err);
+        else ok({ stdout: stdout.trim(), stderr });
+      },
+    );
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  });
+}
+
+async function server(t, cwd) {
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      `
+    require("node:http").createServer((req,res)=>{
+      require("node:fs").appendFileSync("hits",req.url+"\\n");
+      if(req.url==="/hang")return;
+      if(req.url==="/redirect" || (req.url==="/switch" && req.headers["user-agent"].includes("Chrome")))res.writeHead(302,{Location:"/login"});
+      else res.setHeader("Content-Type",req.url==="/api"?"application/json":"text/html");
+      res.end('<!doctype html><button id="save" style="display:block;width:180px;height:64px;padding-top:25px">Save</button>'+
+        (req.url==="/review"?"":'<div id="clip" style="height:12px;overflow:hidden;font:24px/32px sans-serif">Clipped text</div>'));
+    }).listen(0,"127.0.0.1",function(){process.send(this.address().port)});
+  `,
+    ],
+    { cwd, stdio: ["ignore", "ignore", "inherit", "ipc"] },
+  );
+  t.after(async () => {
+    if (child.kill()) await once(child, "exit");
+  });
+  return "http://127.0.0.1:" + (await once(child, "message"))[0];
+}
+
+function fixture(host = "codex") {
+  const cwd = mkdtempSync(join(base, "repo-"));
+  execFileSync("git", ["init", "-q"], { cwd });
+  const edit = (file = "view.css", value = "a{}") => writeFileSync(join(cwd, file), value);
+  const payload = {
+    cwd,
+    session_id: cwd,
+    turn_id: "one",
+    conversationId: cwd,
+    invocationNum: 0,
+    terminationReason: "NO_TOOL_CALL",
+    editedUiFiles: ["view.css"],
+  };
+  if (host === "agy") {
+    delete payload.cwd;
+    payload.workspacePaths = [cwd];
+  }
+  const run = (event, data = {}, url) =>
+    cli(
+      base,
+      ["hook", "--host", host, "--event", event],
+      typeof data === "string" ? data : JSON.stringify({ ...payload, ...data }),
+      url ? { UI_DRC_URL: url } : {},
+    );
+  const start = async () => {
+    if (host !== "generic") assert.equal((await run("turn-start")).stdout, "");
+  };
+  const stop = (url, data) => run("stop", data, url);
+  const receipt = join(
+    base,
+    "workspaces",
+    createHash("sha256").update(cwd).digest("hex"),
+    "last-inspect.json",
+  );
+  return { cwd, edit, start, stop, run, receipt };
+}
+function skip(result, why) {
+  assert.equal(result.stdout, "");
+  if (why) assert.match(result.stderr, new RegExp(why));
+}
+for (const host of ["agy", "claude", "codex", "generic"]) {
+  test(host + " malformed stdin and unknown flag", async () => {
+    const f = fixture(host);
+    skip(await f.stop(null, "{"));
+    skip(await cli(base, ["hook", "--bad"]));
+  });
+  test(host + " native continuation and abnormal completion", async () => {
+    const f = fixture(host);
+    for (const data of host === "agy"
+      ? [
+          { continuationActive: true },
+          { executionNum: 1 },
+          { fullyIdle: false },
+          { terminationReason: "ERROR" },
+        ]
+      : host === "generic"
+        ? [{ nudgedThisRun: true }]
+        : [{ stop_hook_active: true }])
+      skip(
+        await f.stop(null, data),
+        /fullyIdle|terminationReason/.test(JSON.stringify(data))
+          ? "abnormal_termination"
+          : "host_continuation_active",
+      );
+  });
+  test(host + " historical dirty UI and backend edit", async () => {
+    const f = fixture(host);
+    f.edit();
+    await f.start();
+    f.edit("server.ts");
+    skip(await f.stop(null, { editedUiFiles: ["server.ts"] }), "no_ui_edits_in_turn");
+  });
+  test(host + " bad URL, redirect, JSON and hung probe", async (t) => {
+    const f = fixture(host),
+      url = await server(t, f.cwd);
+    await f.start();
+    f.edit();
+    skip(await f.stop("http://example.invalid"), "url_blocked_by_allowlist");
+    for (const path of ["/redirect", "/api", "/hang"])
+      skip(await f.stop(url + path), "auth_wall_or_http_error");
+    assert.doesNotMatch(readFileSync(join(f.cwd, "hits"), "utf8"), /login/);
+  });
+  test(host + " DFM alone silently passes with v2 receipt", async (t) => {
+    const f = fixture(host),
+      url = (await server(t, f.cwd)) + "/review";
+    await f.start();
+    f.edit();
+    skip(await f.stop(url), "no_drc_violations");
+    const r = JSON.parse(readFileSync(f.receipt));
+    assert.deepEqual(r, {
+      schemaVersion: 2,
+      cwd: f.cwd,
+      url,
+      ts: r.ts,
+      drcViolationCount: 0,
+      dfmReviewCount: 1,
+      waivedCount: 0,
+    });
+    assert.ok(r.ts > 0 && r.ts <= Date.now());
+    skip(await f.stop(url), "already_inspected_after_edit");
+    t.diagnostic(JSON.stringify(r));
+  });
+  test(host + " concurrent Stop, real clipping, repeated turn", async (t) => {
+    const f = fixture(host),
+      url = await server(t, f.cwd);
+    f.edit();
+    await f.start();
+    f.edit("view.css", "button{}");
+    const results = await Promise.all([f.stop(url), f.stop(url)]);
+    const baton = results.find((x) => x.stdout);
+    assert.ok(baton, JSON.stringify(results));
+    skip(
+      results.find((x) => !x.stdout),
+      "concurrent_lock_busy",
+    );
+    const msg = JSON.parse(baton.stdout);
+    assert.deepEqual(
+      msg,
+      host === "generic"
+        ? { action: "continue", reason: msg.reason }
+        : { decision: host === "agy" ? "continue" : "block", reason: msg.reason },
+    );
+    assert.ok(msg.reason.length <= 1600);
+    assert.match(msg.reason, /\d+px/);
+    assert.match(msg.reason, /--selector "#clip"/);
+    assert.match(msg.reason, /loupe\.png/);
+    assert.ok(existsSync(msg.reason.match(/cropPath: (.*\.png)/)[1]));
+    f.edit("view.css", "again{}");
+    skip(await f.stop(url), "turn_already_continued");
+    t.diagnostic(msg.reason);
+  });
+}
+
+test("only owned listeners are probed and ambiguity skips", async (t) => {
+  const f = fixture(),
+    other = fixture();
+  await server(t, other.cwd);
+  await server(t, f.cwd);
+  await server(t, f.cwd);
+  await f.start();
+  f.edit();
+  skip(await f.stop(), "ambiguous_local_urls");
+  assert.ok(!existsSync(join(other.cwd, "hits")));
+});
+test("route map wins for an owned server", async (t) => {
+  const f = fixture();
+  await server(t, f.cwd);
+  f.edit(".ui-drc.json", JSON.stringify({ hook: { routeMap: { "**/*.css": "/review" } } }));
+  await f.start();
+  f.edit();
+  skip(await f.stop(), "no_drc_violations");
+  assert.equal(new URL(JSON.parse(readFileSync(f.receipt)).url).pathname, "/review");
+});
+test("manual inspect suppresses Stop, edit reuses receipt route", async (t) => {
+  const f = fixture(),
+    url = (await server(t, f.cwd)) + "/review";
+  await f.start();
+  f.edit();
+  await cli(f.cwd, ["inspect", url]);
+  skip(await f.stop(), "already_inspected_after_edit");
+  f.edit("view.css", "main{}");
+  skip(await f.stop(), "no_drc_violations");
+});
+test("install, dry-run, preserve unrelated handlers, remove and check static Pi syntax", async () => {
+  const { cwd } = fixture();
+  const init = async (...args) =>
+    JSON.parse((await cli(cwd, ["init-hook", "--target", "all", ...args])).stdout);
+  mkdirSync(join(cwd, ".claude"));
+  const settings = join(cwd, ".claude/settings.json");
+  const existing = { hooks: { Stop: [{ hooks: [{ command: "other" }] }] } };
+  writeFileSync(settings, JSON.stringify(existing));
+  const { files } = await init("--dry-run");
+  assert.equal(files.length, 4);
+  assert.ok(!existsSync(join(cwd, ".agents")));
+  for (const { target, content } of files) {
+    assert.doesNotMatch(content, /PostToolUse/);
+    if (target === "pi") {
+      for (const part of [
+        "before_agent_start",
+        "tool_result",
+        "agent_before_settle",
+        "nudgedThisRun",
+        "custom_message",
+        "--host",
+        "generic",
+      ])
+        assert.ok(content.includes(part));
+      await cliCheck(content);
+    } else {
+      const cfg = JSON.parse(content);
+      const group = target === "agy" ? cfg["ui-drc"] : cfg.hooks;
+      for (const event of [target === "agy" ? "PreInvocation" : "UserPromptSubmit", "Stop"]) {
+        const last = group[event].at(-1);
+        assert.equal(
+          (target === "agy" ? last : last.hooks[0]).command,
+          "ui-drc hook --host " + target + " --event " + (event === "Stop" ? "stop" : "turn-start"),
+        );
+      }
+    }
+  }
+  await init();
+  await init();
+  for (const file of files) assert.equal(readFileSync(file.path, "utf8"), file.content);
+  await init("--remove");
+  assert.deepEqual(JSON.parse(readFileSync(settings)), existing);
+  assert.ok(!existsSync(join(cwd, ".pi/extensions/ui-drc-hook.ts")));
+});
+function cliCheck(content) {
+  execFileSync(process.execPath, ["--input-type=module", "--check"], { input: content });
+}
+
+test("stale lock reclaimed and missing Chromium never creates a receipt", async (t) => {
+  const f = fixture(),
+    url = await server(t, f.cwd);
+  f.edit(".ui-drc.json", JSON.stringify({ hook: { useDaemon: false } }));
+  await f.start();
+  f.edit();
+  const key = createHash("sha256")
+    .update(JSON.stringify(["codex", f.cwd, f.cwd]))
+    .digest("hex");
+  const lock = join(base, "sessions", key + ".json.lock");
+  mkdirSync(lock);
+  utimesSync(lock, new Date(0), new Date(0));
+  const result = await cli(
+    f.cwd,
+    ["hook", "--host", "codex", "--event", "stop"],
+    JSON.stringify({ cwd: f.cwd, session_id: f.cwd, turn_id: "one" }),
+    { UI_DRC_URL: url, PLAYWRIGHT_BROWSERS_PATH: join(f.cwd, "absent") },
+  );
+  skip(result, "timeout_or_error_fail_open");
+  assert.match(result.stderr, /executable|browserType/i);
+  assert.ok(!existsSync(lock) && !existsSync(f.receipt));
+});
+test("generic cooldown survives a new turn with identical edits", async (t) => {
+  const f = fixture("generic"),
+    url = await server(t, f.cwd);
+  f.edit();
+  assert.ok((await f.stop(url)).stdout);
+  skip(await f.stop(url, { turn_id: "two" }), "cooldown");
+});
+test("agy mid-turn invocations do not reset the original baseline", async (t) => {
+  const f = fixture("agy"),
+    url = await server(t, f.cwd);
+  await f.start();
+  f.edit();
+  skip(await f.run("turn-start", { invocationNum: 3 }));
+  assert.equal(JSON.parse((await f.stop(url)).stdout).decision, "continue");
+});
+test("browser navigation cannot follow a redirect after a successful probe", async (t) => {
+  const f = fixture(),
+    url = await server(t, f.cwd);
+  await f.start();
+  f.edit();
+  skip(await f.stop(url + "/switch"), "timeout_or_error_fail_open");
+  assert.doesNotMatch(readFileSync(join(f.cwd, "hits"), "utf8"), /login/);
+  assert.ok(!existsSync(f.receipt));
+});
+if (process.env.UI_DRC_BENCH === "1")
+  test("skip-path p95 including Node startup", async (t) => {
+    const f = fixture("agy");
+    f.edit();
+    await f.start();
+    f.edit("server.ts");
+    for (const [event, limit] of [
+      ["turn-start", 35],
+      ["stop", 100],
+    ]) {
+      const times = [];
+      for (let i = 0; i < 30; i++) {
+        const start = performance.now();
+        const result = await f.run(event, { invocationNum: 2 });
+        times.push(performance.now() - start);
+        skip(result, event === "stop" ? "no_ui_edits_in_turn" : undefined);
+      }
+      const p95 = times.sort((a, b) => a - b)[28];
+      t.diagnostic(event + " p95 " + p95.toFixed(2) + " ms");
+      assert.ok(p95 <= limit);
+    }
+  });

@@ -1,0 +1,35 @@
+---
+name: ui-drc
+description: Inspect rendered web UI after frontend edits, triage measured DRC failures and optional optical reviews, and verify focused CSS fixes using ui-drc.
+---
+
+# Inspect rendered UI
+
+Use an existing local preview of the edited state. Confirm the route, viewport and data represent the change. If the app is behind sign-in or the page is unavailable, report the missing evidence.
+
+## Fast loop
+
+1. If a `[ui-drc]` handoff already names a crop and report, open those files and continue at step 2. Otherwise run `ui-drc inspect http://127.0.0.1:3000/settings --viewport 1280x800`. The default `fast` mode measures the rendered page locally with zero model calls and zero model tokens. Run another viewport separately if needed. Use `--full-page` for offscreen content.
+2. Read `drc.violations` first. Match `geometry.selector`, the measured CSS pixels or contrast ratio, and the 2× PNG at `cropPath` to the relevant styles. Confirm the defect in context. Fix the narrowest cause, such as a fixed height clipping a wrapped label.
+3. Review `dfm.needs_review` only where useful. Open `dfm.loupeStrip.path` and match each header to `loupeIndex`. The strip shows unmarked 2× crops by default, with a scale label on reduced tiles. The header records the measurement. Outer ticks are off.
+4. Recheck the same route and viewport with `ui-drc inspect http://127.0.0.1:3000/settings --selector "#save"`. The daemon is reused automatically. Check a containing selector for sibling interactions. Confirm the original measurement cleared and nearby content still fits. Report what was observed and any intentional exceptions.
+
+## Do-No-Harm
+
+A DFM observation alone never requires a change. Look for visible defects such as uneven icon placement across adjacent controls. Keep deliberate asymmetry, optical compensation, purposeful clipping and decorative overlap. Avoid changing padding just to drive a measured offset to zero. If intent is unclear, leave the design intact and state what needs review.
+
+When design intent is established, scope a waiver to one rule on one element. Use `data-drc-waive="optical-centering" data-drc-reason="Offset compensates for the triangular mark"` or add an entry to the project's `.ui-drc.json` using the exact reported selector.
+
+```json
+{
+  "waivers": [
+    { "rule": "optical-centering", "selector": "#play", "route": "/player", "reason": "Offset compensates for the triangular mark" }
+  ]
+}
+```
+
+Recheck and confirm only the intended item moved to `waived`. Never use wildcard rules or page-wide selectors to silence findings.
+
+## Optional System-2 review
+
+If external visual review is authorized and `OPENAI_API_KEY` is available, run `ui-drc inspect http://127.0.0.1:3000/settings --mode escalate`. This sends DFM evidence and measurements for a single System-2 review when there are pending items. It needs no System-1 configuration. Check the returned verdicts against design intent and read `metrics` for usage. The automatic hook always stays in fast mode.

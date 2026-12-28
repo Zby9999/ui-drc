@@ -27,6 +27,12 @@ export async function inspectUrl(url, options = {}) {
     const { daemonRequest } = await import("./daemon-client.mjs");
     response = await daemonRequest("inspect", request);
   } else response = await inspectLocal(request);
+  try {
+    const { recordInspection } = await import("./hook-state.mjs");
+    recordInspection(response, options.cwd ?? process.cwd());
+  } catch {
+    // An unavailable state directory must not invalidate a completed measurement.
+  }
   response.metrics.durationMs = performance.now() - started;
   return response;
 }
@@ -78,13 +84,39 @@ export async function inspectWithBrowser(browser, request, controller, launchMs 
     ]);
     validateWaivers(waivers ?? []);
     remaining();
-    context = await browser.newContext({ viewport, deviceScaleFactor: 2, bypassCSP: true });
+    context = await browser.newContext({
+      viewport,
+      deviceScaleFactor: 2,
+      bypassCSP: true,
+      serviceWorkers: request.hookScan ? "block" : "allow",
+    });
+    if (request.hookScan) {
+      // The dev server may respond differently to Chromium than to the HTML probe.
+      // Playwright's route.continue follows redirects without re-running the handler.
+      await context.route("**/*", async (route) => {
+        try {
+          const req = route.request();
+          if (!req.isNavigationRequest()) return await route.continue();
+          const target = new URL(req.url());
+          if (target.origin !== new URL(url).origin || /^\/(login|signin|oauth)(\/|$)/i.test(target.pathname))
+            return await route.abort();
+          const response = await route.fetch({ maxRedirects: 0, timeout: remaining() });
+          if (!response.ok() || !/^text\/html(?:;|$)/i.test(response.headers()["content-type"] ?? ""))
+            return await route.abort();
+          await route.fulfill({ response });
+        } catch {
+          await route.abort().catch(() => {});
+        }
+      });
+    }
     remaining();
     const page = await context.newPage();
     const nav = performance.now();
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: remaining() });
     const navMs = performance.now() - nav;
     const { snapshot, bands, timings } = await capturePage(page, request, remaining);
+    if (request.hookScan && new URL(page.url()).pathname !== new URL(url).pathname)
+      throw Error("Unexpected hook navigation");
     await close();
     remaining();
     if (dumpSnapshot) await writeFile(dumpSnapshot, JSON.stringify(snapshot));
@@ -108,6 +140,10 @@ export async function inspectWithBrowser(browser, request, controller, launchMs 
       cropMs += store.cropMs;
     }
     remaining();
+    for (const item of report.drc.violations) {
+      const path = store.getDrcCrop(item.id)?.cropPath;
+      if (path) item.cropPath = path;
+    }
     const { pngBuffer, ...strip } = store.loupeStrip ?? {};
     return {
       ...report,

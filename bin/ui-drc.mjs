@@ -8,22 +8,36 @@ const help = `ui-drc inspect <url> | --url <url>
   [--config <path>] [--dump-snapshot <path>] [--no-crops] [--out-dir <dir>]
   [--no-daemon] [--json]
 ui-drc daemon start|stop|status
-ui-drc init-hook [--target <host>] [--dir <dir>] [--dry-run]
-ui-drc hook [--host <host>]`;
+ui-drc init-hook [--target agy|codex|claude|pi|all] [--dir <dir>] [--dry-run] [--remove]
+ui-drc hook --host agy|codex|claude|generic --event turn-start|stop`;
 
 const [command, ...args] = process.argv.slice(2);
-if (!command || process.argv.includes("--help") || command === "-h") {
+if (!command || command === "--help" || (command !== "hook" && args.includes("--help")) || command === "-h") {
   console.log(help);
   process.exit(0);
 }
 const str = { type: "string" },
   flag = { type: "boolean" };
 async function main() {
-  if (command === "hook" || command === "init-hook") {
-    const { initHooks, evaluateStopHook } = await import("../src/hooks.mjs");
-    const { values: v } = parseArgs({ args, options: { host: str, target: str, dir: str, "dry-run": flag } });
-    if (command === "init-hook") return initHooks({ target: v.target, dir: v.dir, dryRun: v["dry-run"] });
-    return evaluateStopHook({ host: v.host, payload: JSON.parse(readFileSync(0, "utf8").trim() || "{}") });
+  if (command === "hook") {
+    const { values } = parseArgs({ args, options: { host: str, event: str } });
+    let input = "";
+    for await (const chunk of process.stdin.setEncoding("utf8")) {
+      input += chunk;
+      if (input.length > 1048576) return;
+    }
+    const payload = JSON.parse(input);
+    if (values.host === "agy" && values.event === "turn-start" && payload.invocationNum !== 0) return;
+    const { evaluateStopHook } = await import("../src/hooks.mjs");
+    return evaluateStopHook({ ...values, payload });
+  }
+  if (command === "init-hook") {
+    const { initHooks } = await import("../src/hook-install.mjs");
+    const { values: v } = parseArgs({
+      args,
+      options: { target: str, dir: str, "dry-run": flag, remove: flag },
+    });
+    return initHooks({ target: v.target, dir: v.dir, dryRun: v["dry-run"], remove: v.remove });
   }
   if (command === "daemon" && ["start", "stop", "status"].includes(args[0]))
     return (await import("../src/daemon-client.mjs")).daemonRequest(args[0]);
@@ -67,8 +81,14 @@ async function main() {
   });
 }
 try {
-  console.log(JSON.stringify(await main()));
+  if (command === "hook") {
+    process.stdout.on("error", () => process.exit(0));
+    process.stderr.on("error", () => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  }
+  const result = await main();
+  if (result !== undefined) console.log(JSON.stringify(result));
 } catch (e) {
   console.error(e.message);
-  process.exitCode = 1;
+  process.exitCode = command === "hook" ? 0 : 1;
 }
