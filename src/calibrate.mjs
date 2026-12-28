@@ -1,0 +1,311 @@
+import { overlapRatio } from "./geometry.mjs";
+export const DEFAULT_POLICY = Object.freeze({
+  optical: Object.freeze({ ruler: "hybrid", wHostFloor: 0.22, loupeOuterTicks: false }),
+  drc: Object.freeze({ cardBorderMinContrast: 1.07, textMinContrast: 1.85 }),
+  dfm: Object.freeze({ maxReviewItems: 3, maxLoupeTokens: 300 }),
+  guards: Object.freeze({
+    suppressOccludedByBackdrop: true,
+    suppressOccludedByOpaqueOverlay: true,
+    suppressDifferentFloatingLayer: true,
+    suppressAvatarStackBoxOnly: true,
+    suppressBottomDockedMediaBar: true,
+    suppressDecorativeIndexNumeral: true,
+    suppressDecorativeCroppedHero: true,
+    suppressCornerIntrusion: true,
+    suppressScrollableOverflowX: true,
+    suppressSplitButtonHorizontal: true,
+    suppressLeftSquareAnchor: true,
+    maxRailUniformityDiff: 6,
+  }),
+});
+
+function classify({ category, metrics: m, flags: f }, p) {
+  const review = (label, value, score, unit = "px") => ({
+    observation: label + " " + value + unit + ".",
+    delta: value + unit,
+    score,
+  });
+  const block = (label, value, suggestedFix, unit = "px") => ({
+    summary: label + " " + value + unit + ".",
+    suggestedFix,
+  });
+  const g = p.guards;
+  if (
+    (g.suppressOccludedByBackdrop && f.occludedByBackdrop) ||
+    (g.suppressOccludedByOpaqueOverlay && f.occludedByOpaqueOverlay) ||
+    (g.suppressDifferentFloatingLayer && f.differentFloatingLayer) ||
+    (g.suppressAvatarStackBoxOnly && f.avatarStackBoxOnly) ||
+    (g.suppressBottomDockedMediaBar && f.mediaScrubberBar) ||
+    (g.suppressDecorativeIndexNumeral && f.decorativeIndexNumeral) ||
+    (g.suppressDecorativeCroppedHero && f.decorativeCroppedHero)
+  )
+    return;
+  const offset = (label, value, min = 3.5) => {
+    if (Math.abs(value) >= min) return review(label, value, Math.abs(value) / min);
+  };
+  switch (category) {
+    case "optical-centering": {
+      const rulers = m.opticalRulers;
+      const key =
+        p.optical.ruler === "hybrid" ? (rulers.controlKind === "single-icon" ? "m2" : "m3") : p.optical.ruler;
+      const r = rulers[key];
+      const y = r.vDeltaPx ?? r.vOffsetPx;
+      const anchored =
+        (g.suppressLeftSquareAnchor && f.isLeftSquareAnchoredRow) ||
+        (g.suppressSplitButtonHorizontal && f.isSplitButtonHalf) ||
+        f.hasInlineShortcutChild;
+      const x = anchored ? 0 : (r.hDeltaPx ?? r.hOffsetPx);
+      return Math.abs(x) > Math.abs(y)
+        ? offset("Horizontal ink margin difference measures", x)
+        : offset("Vertical ink margin difference measures", y);
+    }
+    case "icon-alignment":
+      return offset(
+        "Icon and label center offset measures",
+        p.optical.ruler === "hybrid" ? m.iconOffsetPx : m[p.optical.ruler + "OffsetPx"],
+        2,
+      );
+    case "corner-inset":
+      return offset("Paired inset difference measures", m.cornerInsetDeltaPx);
+    case "concentric-radius":
+      if (f.insetExceedsCouplingLimit || f.isFullPillOrCircleInner || m.insetPx < 2 || m.insetPx > 24) return;
+      return offset("Inner radius differs from the concentric radius by", m.concentricRadiusDeltaPx);
+    case "sibling-alignment":
+      return offset("Center offset from the sibling median measures", m.siblingDriftPx);
+    case "micro-clip":
+      if (
+        !f.hasLineClamp &&
+        !f.isAriaHidden &&
+        m.microClipPx <= 5 &&
+        (m.inkTouchesClipEdge || m.microClipPx >= 1)
+      )
+        return review(
+          "Text box extends beyond the clip by",
+          m.microClipPx,
+          (m.microClipPx / 3) * (m.inkTouchesClipEdge ? 1 : 0.65),
+        );
+      return;
+    case "overlay-contrast":
+      if (
+        !f.isDisabled &&
+        !f.hasShadow &&
+        m.contrastRatio <= 3 &&
+        (f.isControlOrPill || f.isControlOrHeading || m.contrastRatio < p.drc.textMinContrast)
+      )
+        return review("Overlay text contrast measures", m.contrastRatio, 3 / m.contrastRatio, ":1");
+      return;
+    case "layout-overlap":
+      if (m.kind === "avatar-glyph-encroachment") {
+        if (m.glyphEncroachmentPx >= 1.5)
+          return review(
+            "Glyph extends beyond the neighboring avatar edge by",
+            m.glyphEncroachmentPx,
+            m.glyphEncroachmentPx / 1.5,
+          );
+        return;
+      }
+      if (f.involvesClippedText) return;
+      if (m.kind === "text-text") {
+        if (m.overlapXPx < 3 || m.overlapYRatio < 0.2) return;
+        if (m.overlapYRatio < 0.28)
+          return review("Text boxes intersect vertically by", m.overlapYPx, m.overlapYRatio / 0.2);
+      } else if (m.overlapPx < (m.kind === "text-control" ? 2 : 3.5)) return;
+      return block(
+        "Boxes overlap by",
+        m.overlapPx,
+        "Separate the overlapping items with gap or allow wrapping.",
+      );
+    case "vertical-clipping":
+      if (f.hasLineClamp || f.isAriaHidden) return;
+      if (f.clippedFullLine || m.clipPx >= 5.5)
+        return block(
+          "Text extends past the vertical clip by",
+          m.clipPx,
+          "Increase available height or allow vertical scrolling.",
+        );
+      if (m.clipPx >= 3.5) return review("Text extends past the vertical clip by", m.clipPx, m.clipPx / 3.5);
+      return;
+    case "horizontal-overflow": {
+      if (f.hasEllipsis || (g.suppressScrollableOverflowX && f.insideHorizontalScroll)) return;
+      const hard = m.kind === "non-ellipsis-clip";
+      if (m.overflowPx >= (hard ? 4 : 5))
+        return block(
+          "Horizontal overflow measures",
+          m.overflowPx,
+          "Allow wrapping or constrain the content width.",
+        );
+      if (m.overflowPx >= (hard ? 2.5 : 3))
+        return review("Horizontal overflow measures", m.overflowPx, m.overflowPx / 3);
+      return;
+    }
+    case "intrusion-collision":
+      if (
+        (g.suppressCornerIntrusion && f.inCornerZone) ||
+        f.isFullHostOverlay ||
+        f.isSmallBadgeDot ||
+        f.insideControl
+      )
+        return;
+      if (m.clearancePx <= 2)
+        return block("Divider clearance measures", m.clearancePx, "Increase the inset from the divider.");
+      if (m.clearancePx <= 6 && m.asymmetryPx >= 8)
+        return review("Divider clearance measures", m.clearancePx, 6 / m.clearancePx);
+      return;
+    case "surface-seam":
+      // At a band edge the measurement repeats the corner sample as its gutter.
+      if (m.railUniformityDiff > g.maxRailUniformityDiff) return;
+      if (m.seamRgbDelta >= 9)
+        return block(
+          "Corner and rail differ by",
+          m.seamRgbDelta,
+          "Match the corner backdrop to the adjacent rail.",
+          " RGB",
+        );
+      if (m.seamRgbDelta >= 6.5)
+        return review("Corner and rail differ by", m.seamRgbDelta, m.seamRgbDelta / 6.5, " RGB");
+      return;
+    case "layer-clipping":
+      if (m.kind === "open-popover" && m.layerClipPx > 0)
+        return block(
+          "Popover extends beyond the clip by",
+          m.layerClipPx,
+          "Move the popover outside the clipping ancestor.",
+        );
+      if (m.layerClipPx >= 1)
+        return review("Layer extends beyond the clip by", m.layerClipPx, m.layerClipPx / 3);
+      return;
+  }
+  if (category === "contrast-blend") {
+    const r = m.contrastRatio;
+    if (f.isDisabled || f.hasShadow) return;
+    if (m.kind === "text") {
+      if (r < p.drc.textMinContrast)
+        return block(
+          "Text contrast measures",
+          r,
+          "Increase foreground contrast against the background.",
+          ":1",
+        );
+      if (f.isControlOrHeading && r <= 3) return review("Text contrast measures", r, 3 / r, ":1");
+    } else if (m.surfaceKind === "track" && r < 1.1) {
+      return block(
+        "Track contrast measures",
+        r,
+        "Increase contrast between the track and its surround.",
+        ":1",
+      );
+    } else if (m.surfaceKind === "card" && m.labelMaxContrastRatio >= 3) {
+      if (r < p.drc.cardBorderMinContrast)
+        return block(
+          "Card boundary contrast measures",
+          r,
+          "Increase border contrast against the surrounding surface.",
+          ":1",
+        );
+      if (r <= 1.1) return review("Card boundary contrast measures", r, 1.1 / r, ":1");
+    }
+  }
+}
+
+export function assembleReport(violations, reviews, waived) {
+  return {
+    schemaVersion: 2,
+    hasViolations: !!violations.length,
+    hasReviewItems: !!reviews.length,
+    drc: { violations: violations.map((v, i) => ({ ...v, track: "drc", id: "drc-" + (i + 1) })) },
+    dfm: {
+      needs_review: reviews.map((v, i) => ({ ...v, track: "dfm", id: "dfm-" + (i + 1), loupeIndex: i + 1 })),
+    },
+    waived: waived.map((v, i) => ({ ...v, id: "waive-" + (i + 1) })),
+  };
+}
+
+export function validateWaivers(waivers) {
+  if (!Array.isArray(waivers)) throw new TypeError("Expected waivers array");
+  for (const { rule, selector, route, reason } of waivers) {
+    if (
+      typeof rule !== "string" ||
+      !/^[a-z]+(?:-[a-z]+)*$/.test(rule) ||
+      typeof selector !== "string" ||
+      !selector.trim() ||
+      /^(html|body|:root)$/i.test(selector.trim()) ||
+      /[*,]/.test(selector) ||
+      typeof reason !== "string" ||
+      !reason.trim() ||
+      (route !== undefined && typeof route !== "string")
+    )
+      throw new TypeError("Expected a scoped waiver with an explicit rule, selector and reason");
+  }
+  return waivers;
+}
+
+function routeMatches(pattern, path) {
+  if (!pattern) return true;
+  const parts = pattern.split("*");
+  if (!path.startsWith(parts[0])) return false;
+  let start = parts[0].length;
+  for (const part of parts.slice(1, -1)) {
+    const i = path.indexOf(part, start);
+    if (i < 0) return false;
+    start = i + part.length;
+  }
+  return parts.length === 1 ? path === pattern : path.slice(start).endsWith(parts.at(-1));
+}
+
+export function sameRegion(a, b) {
+  const x = a.geometry.docBbox,
+    y = b.geometry.docBbox;
+  return overlapRatio(x, y) >= 0.8 && overlapRatio(y, x) >= 0.8;
+}
+export function uniqueFindings(items) {
+  const result = [];
+  for (const item of items) {
+    if (!result.some((v) => v.category === item.category && sameRegion(v, item))) result.push(item);
+  }
+  return result;
+}
+
+export function calibrateSnapshot(snapshot, policy = {}, waivers = []) {
+  const p = Object.fromEntries(Object.entries(DEFAULT_POLICY).map(([k, v]) => [k, { ...v, ...policy[k] }]));
+  const path = waivers.length ? new URL(snapshot.meta.url || "/", "https://local.invalid").pathname : "";
+  const active = validateWaivers(waivers).filter((w) => routeMatches(w.route, path));
+  const violations = [],
+    reviews = [],
+    waived = [];
+  for (const row of snapshot.measurements) {
+    const rules = row.flags.waivedAttrRules;
+    if (rules?.includes("*")) throw new TypeError("Wildcard attribute waiver");
+    const result = classify(row, p);
+    if (!result) continue;
+    const selector = row.geometry.selector;
+    const attr = rules?.includes(row.category);
+    const config = active.find((w) => w.rule === row.category && w.selector.trim() === selector);
+    if (attr || config) {
+      waived.push({
+        sourceMeasurementId: row.measurementId,
+        category: row.category,
+        selector,
+        geometry: row.geometry,
+        waiverSource: attr ? "dom-attr" : "project-config",
+        reason: attr ? row.flags.waiveReason || "data-drc-waive" : config.reason,
+      });
+      continue;
+    }
+    const finding = {
+      sourceMeasurementId: row.measurementId,
+      category: row.category,
+      geometry: row.geometry,
+      measurements: row.metrics,
+      ...result,
+    };
+    (result.summary ? violations : reviews).push(finding);
+  }
+  const top = [],
+    drc = uniqueFindings(violations);
+  for (const item of reviews.sort((a, b) => b.score - a.score)) {
+    if (top.length >= Math.min(3, p.dfm.maxReviewItems)) break;
+    if (drc.some((v) => sameRegion(v, item)) || top.some((v) => sameRegion(v, item))) continue;
+    if (top.filter((x) => x.category === item.category).length < 2) top.push(item);
+  }
+  return assembleReport(drc, top, uniqueFindings(waived));
+}
