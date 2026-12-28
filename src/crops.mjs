@@ -13,6 +13,8 @@ async function crop(band, item, pad) {
   if (parent && parent.width <= box.width + 240 && parent.height <= box.height + 180)
     areas.push(expand(parent, 16));
   const area = clampToViewport(union(areas), band.capW, band.capH);
+  // A document-level violation can fall entirely outside the captured pixels.
+  if (!area && item.id.startsWith("drc-")) return null;
   if (!area) throw new RangeError("Outside capture band: " + item.id);
   const sx = band.imgW / band.capW,
     sy = band.imgH / band.capH;
@@ -47,7 +49,8 @@ export async function createCropStore(bands, calibration, opts = {}) {
   for (const item of [...calibration.drc.violations, ...reviews]) {
     const band = byIndex.get(item.geometry.bandIndex);
     if (!band?.fullPng) throw new Error("Missing capture band for " + item.id);
-    artifacts.set(item.id, await crop(band, item, pad));
+    const artifact = await crop(band, item, pad);
+    if (artifact) artifacts.set(item.id, artifact);
   }
   const loupeStrip = reviews.length ? await stripFor(reviews, artifacts, opts) : null;
   if (outDir && artifacts.size) {
@@ -59,6 +62,7 @@ export async function createCropStore(bands, calibration, opts = {}) {
     for (const item of calibration.drc.violations) {
       if (!/^drc-\d+$/.test(item.id)) throw new TypeError("Invalid crop id");
       const art = artifacts.get(item.id);
+      if (!art) continue;
       art.cropPath = resolve(outDir, item.id + ".png");
       await writeFile(art.cropPath, art.pngBuffer);
     }

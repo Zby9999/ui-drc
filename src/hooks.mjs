@@ -180,7 +180,8 @@ function baton(report, path) {
   let body = "[ui-drc] Fast scan complete. " + report.drc.violations.length + " DRC violation(s).";
   for (const v of report.drc.violations.slice(0, 3)) {
     const line =
-      "\n" + v.category + " " + quote(v.geometry.selector) + ": " + v.summary + " 2× cropPath: " + v.cropPath;
+      "\n" + v.category + " " + quote(v.geometry.selector) + ": " + v.summary +
+      (v.cropPath ? " 2× cropPath: " + v.cropPath : " (outside capture band)");
     if (body.length + line.length + end.length > 1600) break;
     body += line;
   }

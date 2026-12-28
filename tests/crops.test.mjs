@@ -96,3 +96,17 @@ test("explicit output persists only DRC crops and one strip, debug ticks stay ou
   assert.deepEqual(await pixel(7, 102), [34, 211, 238]);
   assert.deepEqual(await pixel(8, 102), [21, 103, 171]);
 });
+
+test("a DRC finding beyond the band retains its verdict without blocking visible crops", async (t) => {
+  const { band, report } = await fixture(0);
+  report.drc.violations.unshift({
+    id: "drc-2",
+    geometry: { bandIndex: 2, captureBox: { x: 60, y: 241, width: 28, height: 28 } },
+  });
+  const before = structuredClone(report);
+  const outDir = await directory(t);
+  const store = await createCropStore([band], report, { outDir });
+  assert.deepEqual(report, before);
+  assert.equal(store.getDrcCrop("drc-2"), undefined);
+  assert.deepEqual(await readdir(outDir), ["drc-1.png"]);
+});
