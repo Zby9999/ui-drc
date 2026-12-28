@@ -1,0 +1,162 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { calibrateSnapshot } from "../src/calibrate.mjs";
+
+const bin = "bin/ui-drc.mjs";
+test("cold help documents the snapshot interface within 50ms", (t) => {
+  const start = performance.now();
+  const help = execFileSync(process.execPath, [bin, "--help"], { encoding: "utf8" });
+  const ms = performance.now() - start;
+  t.diagnostic("help ms " + ms);
+  assert.ok(ms <= 50);
+  assert.match(help, /--dump-snapshot/);
+});
+
+test("selector follows scroll and replays the measured snapshot offline", async (t) => {
+  const dir = mkdtempSync(".capture-");
+  const server = createServer((req, res) =>
+    res.end(`<!doctype html><style>body{margin:0}button{display:block;margin-top:3100px;width:180px;height:64px;padding-top:25px}</style>
+    <button id="target">Inspect</button><span></span><script>
+    setInterval(()=>document.querySelector("span").textContent=Date.now(),5)</script>`),
+  );
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = "http://127.0.0.1:" + server.address().port;
+  const file = dir + "/snapshot.json";
+  const config = {
+    policy: { dfm: { maxReviewItems: 1 } },
+    waivers: [{ rule: "optical-centering", selector: "#target", reason: "fixture" }],
+  };
+  writeFileSync(dir + "/config", JSON.stringify(config));
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    bin,
+    "inspect",
+    url,
+    "--selector",
+    "#target",
+    "--viewport",
+    "640x480",
+    "--dump-snapshot",
+    file,
+    "--config",
+    dir + "/config",
+    "--no-daemon",
+    "--json",
+  ]);
+  const report = JSON.parse(stdout);
+  const snapshot = JSON.parse(readFileSync(file));
+  const offline = calibrateSnapshot(snapshot, config.policy, config.waivers);
+  assert.equal(snapshot.schemaVersion, 1);
+  assert.equal(snapshot.meta.bands[0].docOriginY, 3076);
+  assert.equal(snapshot.measurements.find((m) => m.geometry.selector === "#target").geometry.docBbox.y, 3100);
+  assert.ok(offline.waived.length);
+  assert.deepEqual(report.waived, offline.waived);
+  assert.deepEqual(report.drc, offline.drc);
+  assert.deepEqual(report.dfm.needs_review, offline.dfm.needs_review);
+  assert.equal(report.schemaVersion, 2);
+  assert.equal(report.metrics.apiCalls, 0);
+  for (const k of [
+    "durationMs",
+    "launchMs",
+    "navMs",
+    "settleMs",
+    "dualCaptureMs",
+    "measureMs",
+    "cropMs",
+    "inputTokens",
+    "outputTokens",
+    "estimatedCostUsd",
+  ])
+    assert.ok(report.metrics[k] >= 0, k);
+});
+
+test("full-page switches at 8000 CSS px and measures the final band", async (t) => {
+  const dir = mkdtempSync(".bands-");
+  const server = createServer((req, res) =>
+    res.end(
+      `<!doctype html><style>body{margin:0;height:${req.url.slice(1)}px}header{position:sticky;top:0}button{position:absolute;top:${Number(req.url.slice(1)) - 100}px;height:60px;padding-top:22px}</style><header>Sticky</header><button id="end">End</button>`,
+    ),
+  );
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  for (const height of [8000, 10400]) {
+    const file = dir + "/snap";
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      bin,
+      "inspect",
+      "--url",
+      "http://127.0.0.1:" + server.address().port + "/" + height,
+      "--viewport",
+      "360x640",
+      "--no-daemon",
+      "--no-crops",
+      "--full-page",
+      "--dump-snapshot",
+      file,
+    ]);
+    const { meta, measurements } = JSON.parse(readFileSync(file));
+    assert.equal(meta.scanHeight, height);
+    assert.equal(meta.bands.length === 1, height === 8000);
+    assert.ok(
+      measurements.some((m) => m.geometry.selector === "#end" && m.geometry.docBbox.y === height - 100),
+    );
+    t.diagnostic("height " + height + " peak MiB " + JSON.parse(stdout).metrics.peakRssMB);
+    assert.ok(JSON.parse(stdout).metrics.peakRssMB <= 200);
+  }
+});
+
+test("UDS replays project policy and breaks size-stable attribute churn", async (t) => {
+  const dir = mkdtempSync(".project-");
+  const server = createServer((req, res) =>
+    res.end(`<!doctype html><button style="width:180px;height:64px;padding-top:25px" id="probe">Run</button>
+ <script>setInterval(()=>document.querySelector("button").dataset.tick=Date.now(),5)</script>`),
+  );
+  const opts = { cwd: dir, env: { ...process.env, UI_DRC_RUNTIME_DIR: process.cwd() + "/" + dir } };
+  const cli = async (...args) =>
+    JSON.parse(
+      (await promisify(execFile)(process.execPath, [process.cwd() + "/" + bin, ...args], opts)).stdout,
+    );
+  t.after(async () => {
+    await cli("daemon", "stop").catch(() => {});
+    server.close();
+    rmSync(dir, { recursive: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = "http://127.0.0.1:" + server.address().port;
+  const config = {
+    policy: { dfm: { maxReviewItems: 0 } },
+    waivers: [{ rule: "optical-centering", selector: "#probe", reason: "offset" }],
+  };
+  writeFileSync(dir + "/.ui-drc.json", JSON.stringify(config));
+  const live = await cli(
+    "inspect",
+    url,
+    "--dump-snapshot",
+    "snapshot.json",
+    "--selector",
+    "#probe",
+    "--no-crops",
+  );
+  const offline = calibrateSnapshot(
+    JSON.parse(readFileSync(dir + "/snapshot.json")),
+    config.policy,
+    config.waivers,
+  );
+  assert.equal(live.metrics.brokeOnChurn, true);
+  assert.ok(live.waived.length);
+  const { metrics, url: checked, viewport, dfm, ...rest } = live;
+  assert.equal(checked, url);
+  assert.deepEqual(viewport, { width: 1280, height: 800 });
+  assert.deepEqual({ ...rest, dfm: { needs_review: dfm.needs_review } }, offline);
+  assert.equal(dfm.loupeStrip, null);
+});
