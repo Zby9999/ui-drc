@@ -1,0 +1,331 @@
+// In-page DOM collector & stable semantic CSS selector generator.
+// 100% framework-agnostic: zero hardcoded app classes or selectors.
+
+/**
+ * Runs inside Chromium via page.evaluate(collectDom, options).
+ * Coordinates are returned in capture-frame CSS pixels (relative to originX, originY),
+ * alongside document coordinates (docX, docY) for cross-band deduplication.
+ */
+export function collectDomInPage(opts = {}) {
+  const originX = opts.originX || 0;
+  const originY = opts.originY || 0;
+  const capW = opts.capW || window.innerWidth;
+  const capH = opts.capH || window.innerHeight;
+  const scrollX = window.scrollX || 0;
+  const scrollY = window.scrollY || 0;
+  const isFullPage = Boolean(opts.fullPage);
+
+  const nodes = [];
+  const map = new Map();
+  const contexts = new Map([[-1, []]]);
+
+  // Convert viewport client rect -> capture-local rect
+  const toCapRect = ({ x, y, width: w, height: h }) => {
+    const docX = x + scrollX;
+    const docY = y + scrollY;
+    const lx = isFullPage ? docX - originX : x - originX;
+    const ly = isFullPage ? docY - originY : y - originY;
+    return { x: lx, y: ly, w, h, r: lx + w, b: ly + h, docX, docY };
+  };
+
+  const intersectsCap = (a) => a.r > 0 && a.b > 0 && a.x < capW && a.y < capH && a.w > 0 && a.h > 0;
+
+  function isUnique(sel) {
+    try {
+      return document.querySelectorAll(sel).length === 1;
+    } catch {
+      return false;
+    }
+  }
+
+  function escapeAttr(val) {
+    return String(val).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  }
+
+  // Stable semantic selector priority:
+  // 1. Unique #id
+  // 2. Unique [data-testid="..."]
+  // 3. Unique tag[aria-label="..."]
+  // 4. Short unique structural path anchored at nearest #id / [data-testid] / landmark tag
+  function stableSelector(el) {
+    if (el.id && /^[A-Za-z_][\w-]*$/.test(el.id)) {
+      const s = "#" + CSS.escape(el.id);
+      if (isUnique(s)) return s;
+    }
+    const testId = el.getAttribute("data-testid") || el.getAttribute("data-test-id");
+    if (testId) {
+      const s = `[data-testid="${escapeAttr(testId)}"]`;
+      if (isUnique(s)) return s;
+    }
+    const aria = el.getAttribute("aria-label")?.trim();
+    if (aria && aria.length <= 48) {
+      const s = `${el.localName}[aria-label="${escapeAttr(aria)}"]`;
+      if (isUnique(s)) return s;
+    }
+    const parts = [];
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      if (cur.id && /^[A-Za-z_][\w-]*$/.test(cur.id)) {
+        const s = "#" + CSS.escape(cur.id);
+        if (isUnique(s)) {
+          parts.unshift(s);
+          break;
+        }
+      }
+      const cTestId = cur.getAttribute("data-testid");
+      if (cTestId) {
+        const s = `[data-testid="${escapeAttr(cTestId)}"]`;
+        if (isUnique(s)) {
+          parts.unshift(s);
+          break;
+        }
+      }
+      let seg = cur.localName;
+      if (cur === document.body || cur === document.documentElement) {
+        parts.unshift(seg);
+        break;
+      }
+      const parent = cur.parentElement;
+      if (parent && parent.childElementCount > 1) {
+        const sameTag = [...parent.children].filter((ch) => ch.localName === cur.localName);
+        if (sameTag.length > 1) {
+          seg += `:nth-of-type(${sameTag.indexOf(cur) + 1})`;
+        }
+      }
+      parts.unshift(seg);
+      const candidate = parts.join(" > ");
+      if (parts.length >= 2 && isUnique(candidate)) return candidate;
+    }
+    return parts.join(" > ");
+  }
+
+  const rgbHex = (s) =>
+    s.replace(
+      /^rgb\((\d+), (\d+), (\d+)\)$/,
+      (_, r, g, b) => "#" + [r, g, b].map((c) => Number(c).toString(16).padStart(2, "0")).join(""),
+    );
+
+  const hasOpaqueColor = (c) => {
+    if (!c || c === "transparent") return false;
+    const m = c.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/);
+    return m ? parseFloat(m[1]) > 0.02 : true;
+  };
+
+  let nextTextNodeId = 1;
+  const sides = ["Top", "Right", "Bottom", "Left"];
+  const corners = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"];
+
+  for (const el of document.querySelectorAll("*")) {
+    if (el.ownerSVGElement) continue;
+    if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const rawRect = el.getBoundingClientRect();
+    const a = toCapRect(rawRect);
+    if (!intersectsCap(a)) continue;
+
+    const s = getComputedStyle(el);
+    if (s.visibility === "hidden" || parseFloat(s.opacity) <= 0.01) continue;
+
+    const tag = el.localName;
+    const role = el.getAttribute("role");
+    const n = nodes.length;
+
+    let parent = el.parentElement;
+    while (parent && !map.has(parent)) parent = parent.parentElement;
+    const p = map.get(parent);
+    const par = p != null ? nodes[p] : undefined;
+
+    const out = /^(absolute|fixed)$/.test(s.position);
+    const ctrl =
+      /^(button|summary)$/.test(tag) ||
+      /^(button|tab|switch|menuitem|option|link)$/.test(role || "") ||
+      (tag === "a" && el.hasAttribute("href"));
+    const icon = /^(svg|img|canvas)$/.test(tag) || role === "img";
+
+    const border = sides.map((k) => {
+      const w = parseFloat(s["border" + k + "Width"]);
+      const st = s["border" + k + "Style"];
+      const col = s["border" + k + "Color"];
+      return w > 0 && st !== "none" && st !== "hidden" && hasOpaqueColor(col) ? w : 0;
+    });
+    const padding = sides.map((k) => parseFloat(s["padding" + k]) || 0);
+    const radius = corners.map((k) => parseFloat(s["border" + k + "Radius"]) || 0);
+    const bg = hasOpaqueColor(s.backgroundColor) || s.backgroundImage !== "none";
+
+    const texts = [];
+    for (const child of el.childNodes) {
+      if (child.nodeType !== 3 || !child.textContent || !child.textContent.trim()) continue;
+      const str = child.textContent;
+      const startIdx = str.search(/\S/);
+      const endIdx = str.trimEnd().length;
+      if (startIdx < 0 || endIdx <= startIdx) continue;
+      const range = document.createRange();
+      range.setStart(child, startIdx);
+      range.setEnd(child, endIdx);
+      const tNodeId = nextTextNodeId++;
+      const cleanStr = str.trim().slice(0, 80);
+      const rawBoxes = [...range.getClientRects()].map(toCapRect).filter((b) => b.w > 0 && b.h > 0);
+      // Keep boxes if at least one line of this text node intersects the capture area
+      if (!rawBoxes.some(intersectsCap)) continue;
+      for (const t of rawBoxes) {
+        texts.push({ ...t, textNodeId: tNodeId, text: cleanStr });
+      }
+    }
+
+    const lineClamp = parseInt(s.webkitLineClamp || s.lineClamp || "0", 10) || 0;
+    const isHeading = /^h[1-6]$/.test(tag) || el.closest("h1,h2,h3,h4,h5,h6") !== null;
+    const isSrOnly =
+      (a.w <= 2 && a.h <= 2 && (s.overflow === "hidden" || s.overflowX === "hidden")) ||
+      s.clip === "rect(0px, 0px, 0px, 0px)" ||
+      s.clipPath === "inset(50%)";
+
+    const isTopLayer = el.matches(":modal,:popover-open");
+    const hasBackdropFilter = s.backdropFilter !== "none" && !!s.backdropFilter;
+    const alpha = /^(rgba|hsla)|\//.test(s.backgroundColor)
+      ? s.backgroundColor.match(/(?:,|\/)\s*([.\d]+)\)$/)?.[1]
+      : null;
+    const bgAlpha = Math.max(s.backgroundImage !== "none" ? 0.85 : 0, Number(alpha ?? 1)) * Number(s.opacity);
+    const isBackdropScrimCandidate =
+      out &&
+      !/^(html|body)$/.test(tag) &&
+      !texts.length &&
+      Math.min(rawRect.right, innerWidth) - Math.max(rawRect.left, 0) >= innerWidth * 0.7 &&
+      Math.min(rawRect.bottom, innerHeight) - Math.max(rawRect.top, 0) >= innerHeight * 0.7 &&
+      (bgAlpha >= 0.15 || hasBackdropFilter);
+    const positioned = s.position !== "static";
+    const z = (positioned || par?.flex) && s.zIndex !== "auto" ? Number(s.zIndex) : null;
+    const pinned = /^(fixed|sticky)$/.test(s.position);
+    const floating =
+      isTopLayer ||
+      pinned ||
+      isBackdropScrimCandidate ||
+      /^(menu|dialog|alertdialog|listbox|tooltip)$/.test(role) ||
+      (positioned && z > 0) ||
+      (out && bgAlpha >= 0.5 && s.boxShadow !== "none");
+    const createsSC =
+      !par ||
+      isTopLayer ||
+      pinned ||
+      z !== null ||
+      Number(s.opacity) < 1 ||
+      s.transform !== "none" ||
+      s.filter !== "none" ||
+      hasBackdropFilter ||
+      s.isolation === "isolate" ||
+      s.clipPath !== "none" ||
+      s.mixBlendMode !== "normal" ||
+      /paint|layout|strict|content/.test(s.contain);
+    // Flatten non-context descendants into the containing Appendix E bucket.
+    const context = isTopLayer ? -1 : (par?.scId ?? -1);
+    const scId = createsSC ? n : context;
+    const bucket = isTopLayer ? 4 : z < 0 ? 0 : z > 0 ? 3 : positioned || createsSC || par?.positionedFlow ? 2 : 1;
+    contexts.get(context).push({ n, bucket, z: z ?? 0 });
+    if (createsSC) contexts.set(n, []);
+    const svgText = tag === "svg" && a.w <= 64 && a.h <= 64 && el.querySelector("text");
+    const waive = el.getAttribute("data-drc-waive");
+    const shadows = [...s.boxShadow.matchAll(/(-?[.\d]+)px (-?[.\d]+)px ([.\d]+)px (-?[.\d]+)px/g)].map((m) =>
+      m.slice(1).map(Number),
+    );
+
+    nodes.push({
+      scId,
+      positionedFlow: !createsSC && bucket === 2,
+      isTopLayer,
+      bgAlpha,
+      hasBackdropFilter,
+      isBackdropScrimCandidate,
+      floatingLayerId: floating ? n : (par?.floatingLayerId ?? 0),
+      waiveAttr: waive == null ? null : waive.split(/[,\s]+/).filter(Boolean),
+      waiveReason: el.getAttribute("data-drc-reason"),
+      svgTextRect: svgText ? toCapRect(svgText.getBoundingClientRect()) : null,
+      lineRects:
+        ctrl && s.display === "inline" ? [...el.getClientRects()].map(toCapRect).filter((v) => v.w && v.h) : null,
+      shadows,
+      outline: s.outlineStyle === "none" ? 0 : parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset),
+      imageBackground: s.backgroundImage !== "none",
+      media: /^(video|audio)$/.test(tag) || /\b(play|video|audio)\b/i.test(el.getAttribute("aria-label") || ""),
+      display: s.display,
+
+      ...a,
+      n,
+      p,
+      tag,
+      role,
+      selector: stableSelector(el),
+      out,
+      ctrl,
+      icon,
+      border,
+      padding,
+      radius,
+      bg,
+      texts,
+      textSample: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 64),
+      children: [],
+      fontWeight: Number(s.fontWeight),
+      font: parseFloat(s.fontSize) || 14,
+      lineHeight: parseFloat(s.lineHeight) || (parseFloat(s.fontSize) || 14) * 1.2,
+      flex: /flex|grid/.test(s.display),
+      justify: s.justifyContent,
+      align: s.textAlign,
+      color: s.webkitTextFillColor || s.color,
+      colorHex: rgbHex(s.color),
+      bgHex: s.backgroundColor !== "rgba(0, 0, 0, 0)" ? rgbHex(s.backgroundColor) : null,
+      borderTopHex: border[0] ? rgbHex(s.borderTopColor) : null,
+      gradient: s.backgroundClip === "text" || s.webkitBackgroundClip === "text",
+      clip: ["hidden", "clip", "auto", "scroll"].includes(s.overflowX),
+      clipY: ["hidden", "clip", "auto", "scroll"].includes(s.overflowY),
+      clipStrictY: ["hidden", "clip"].includes(s.overflowY),
+      scrollX: ["auto", "scroll"].includes(s.overflowX),
+      scrollY: ["auto", "scroll"].includes(s.overflowY),
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      lineClamp,
+      isHeading,
+      isSrOnly,
+      pointerNone: s.pointerEvents === "none",
+      ariaHidden: el.closest('[aria-hidden="true"]') !== null,
+      ellipsis: s.textOverflow === "ellipsis",
+      disabled:
+        el.matches(":disabled,[aria-disabled=true]") || Boolean(par?.disabled) || parseFloat(s.opacity) < 0.55,
+      shadow: s.boxShadow !== "none",
+      position: s.position,
+      anchor: map.get(el.offsetParent),
+      pseudo: ["before", "after"].some(
+        (k) => !["none", "normal"].includes(getComputedStyle(el, "::" + k).content),
+      ),
+    });
+    if (par) par.children.push(n);
+    map.set(el, n);
+  }
+
+  let rank = 0;
+  function paint(id) {
+    const entries = contexts.get(id);
+    if (!entries) return;
+    entries.sort((a, b) => a.bucket - b.bucket || a.z - b.z || a.n - b.n);
+    for (const { n } of entries) {
+      nodes[n].paintRank = rank++;
+      paint(n);
+    }
+  }
+  paint(-1);
+  return nodes;
+}
+
+// Diagnostic only. Compare each center against the browser's hit-test stack.
+export async function debugComparePaintOrderVsHitTest(page) {
+  const nodes = await page.evaluate(collectDomInPage);
+  return page.evaluate((nodes) => {
+    const lookup = new Map(nodes.map((n) => [document.querySelector(n.selector), n]));
+    const errors = [];
+    for (const a of nodes) {
+      const stack = document
+        .elementsFromPoint(a.x + a.w / 2, a.y + a.h / 2)
+        .map((el) => lookup.get(el))
+        .filter(Boolean);
+      if (stack.some((n) => n.paintRank > stack[0].paintRank)) errors.push(a.selector);
+    }
+    return errors;
+  }, nodes);
+}
