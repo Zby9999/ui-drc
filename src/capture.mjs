@@ -98,6 +98,7 @@ async function measure(page, band, fullPage, request, remaining, timings) {
       capW: width,
       capH: local.capH,
       fullPage,
+      scopeSelector: request.selector || null,
     });
     const decode = (png) => {
       let image = sharp(png);

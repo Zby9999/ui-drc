@@ -117,7 +117,7 @@ function classify({ category, metrics: m, flags: f }, p) {
       if (
         !f.isDisabled &&
         !f.hasShadow &&
-        m.contrastRatio <= 3 &&
+        m.contrastRatio <= 2.6 &&
         (f.isControlOrPill || f.isControlOrHeading || m.contrastRatio < p.drc.textMinContrast)
       )
         return review("Overlay text contrast measures", m.contrastRatio, 3 / m.contrastRatio, ":1");
@@ -134,7 +134,8 @@ function classify({ category, metrics: m, flags: f }, p) {
       }
       if (f.involvesClippedText) return;
       if (m.kind === "text-text") {
-        if (m.overlapXPx < 3 || m.overlapYRatio < 0.2) return;
+        const strongRowTouch = m.overlapYPx >= 2.5 && m.overlapXPx >= 12 && m.overlapYRatio >= 0.15;
+        if (m.overlapXPx < 3 || (m.overlapYRatio < 0.2 && !strongRowTouch)) return;
         if (m.overlapYRatio < 0.28)
           return review("Text boxes intersect vertically by", m.overlapYPx, m.overlapYRatio / 0.2);
       } else if (m.overlapPx < (m.kind === "text-control" ? 2 : 3.5)) return;
@@ -171,7 +172,8 @@ function classify({ category, metrics: m, flags: f }, p) {
         (g.suppressCornerIntrusion && f.inCornerZone) ||
         f.isFullHostOverlay ||
         f.isSmallBadgeDot ||
-        f.insideControl
+        f.insideControl ||
+        f.isAriaHidden
       )
         return;
       if (m.clearancePx <= 2)
@@ -182,17 +184,16 @@ function classify({ category, metrics: m, flags: f }, p) {
     case "surface-seam":
       // At a band edge the measurement repeats the corner sample as its gutter.
       if (m.railUniformityDiff > g.maxRailUniformityDiff) return;
-      if (m.seamRgbDelta >= 9)
+      if (m.seamRgbDelta >= 10)
         return block(
           "Corner and rail differ by",
           m.seamRgbDelta,
           "Match the corner backdrop to the adjacent rail.",
           " RGB",
         );
-      if (m.seamRgbDelta >= 6.5)
-        return review("Corner and rail differ by", m.seamRgbDelta, m.seamRgbDelta / 6.5, " RGB");
       return;
     case "layer-clipping":
+      if (f.isAriaHidden) return;
       if (m.kind === "open-popover" && m.layerClipPx > 0)
         return block(
           "Popover extends beyond the clip by",

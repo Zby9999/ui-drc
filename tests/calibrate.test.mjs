@@ -285,3 +285,41 @@ test("icon alignment shape-skew guard and layer clipping viewport-root shadow gu
     2,
   );
 });
+test("surface-seam ignores subtle <=9 RGB surface tints while blocking >=10 RGB seam wedges", () => {
+  const clean = calibrateSnapshot(
+    snapshot(
+      ["surface-seam", { seamRgbDelta: 7, gutterRgbDiff: 7, railUniformityDiff: 0 }],
+      ["surface-seam", { seamRgbDelta: 8, gutterRgbDiff: 8, railUniformityDiff: 0 }],
+      ["surface-seam", { seamRgbDelta: 9, gutterRgbDiff: 9, railUniformityDiff: 0 }],
+    ),
+  );
+  assert.equal(clean.hasViolations, false);
+  assert.equal(clean.hasReviewItems, false);
+
+  const dirty = calibrateSnapshot(
+    snapshot(
+      ["surface-seam", { seamRgbDelta: 10, gutterRgbDiff: 10, railUniformityDiff: 0 }],
+      ["surface-seam", { seamRgbDelta: 14, gutterRgbDiff: 13, railUniformityDiff: 0 }],
+    ),
+  );
+  assert.equal(dirty.drc.violations.length, 2);
+});
+test("overlay-contrast ignores near-3:1 glass pills, text-text catches 3px heading overlap, and aria-hidden overlays are ignored for intrusion/clipping", () => {
+  const clean = calibrateSnapshot(
+    snapshot(
+      ["overlay-contrast", { contrastRatio: 2.919 }, { isControlOrPill: true }],
+      ["intrusion-collision", { clearancePx: 0, asymmetryPx: 44 }, { isAriaHidden: true }],
+      ["layer-clipping", { kind: "open-popover", layerClipPx: 14.7 }, { isAriaHidden: true }],
+    ),
+  );
+  assert.equal(clean.hasViolations, false);
+  assert.equal(clean.hasReviewItems, false);
+
+  const dirty = calibrateSnapshot(
+    snapshot(
+      ["overlay-contrast", { contrastRatio: 1.71 }, { isControlOrHeading: true }],
+      ["layout-overlap", { kind: "text-text", overlapPx: 3, overlapXPx: 53.36, overlapYPx: 3, overlapYRatio: 0.188 }],
+    ),
+  );
+  assert.equal(dirty.dfm.needs_review.length, 2);
+});

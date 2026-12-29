@@ -14,6 +14,7 @@ export function collectDomInPage(opts = {}) {
   const scrollX = window.scrollX || 0;
   const scrollY = window.scrollY || 0;
   const isFullPage = Boolean(opts.fullPage);
+  const scopeRoot = opts.scopeSelector ? document.querySelector(opts.scopeSelector) : null;
 
   const nodes = [];
   const map = new Map();
@@ -193,13 +194,16 @@ export function collectDomInPage(opts = {}) {
     const positioned = s.position !== "static";
     const z = (positioned || par?.flex) && s.zIndex !== "auto" ? Number(s.zIndex) : null;
     const pinned = /^(fixed|sticky)$/.test(s.position);
+    const pointerNone = s.pointerEvents === "none";
+    const ariaHidden = el.closest('[aria-hidden="true"]') !== null;
+    const insideCtrl = Boolean(par && (par.ctrl || par.insideCtrl));
     const floating =
       isTopLayer ||
       pinned ||
       isBackdropScrimCandidate ||
       /^(menu|dialog|alertdialog|listbox|tooltip)$/.test(role) ||
       (out && z > 0) ||
-      (out && bgAlpha >= 0.5 && s.boxShadow !== "none");
+      (out && bgAlpha >= 0.5 && s.boxShadow !== "none" && !ariaHidden && !pointerNone && !insideCtrl);
     const createsSC =
       !par ||
       isTopLayer ||
@@ -286,8 +290,10 @@ export function collectDomInPage(opts = {}) {
       lineClamp,
       isHeading,
       isSrOnly,
-      pointerNone: s.pointerEvents === "none",
-      ariaHidden: el.closest('[aria-hidden="true"]') !== null,
+      pointerNone,
+      ariaHidden,
+      insideCtrl,
+      ...(scopeRoot ? { inScope: scopeRoot.contains(el) } : {}),
       ellipsis: s.textOverflow === "ellipsis",
       disabled:
         el.matches(":disabled,[aria-disabled=true]") || Boolean(par?.disabled) || parseFloat(s.opacity) < 0.55,

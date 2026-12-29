@@ -160,3 +160,40 @@ test("UDS replays project policy and breaks size-stable attribute churn", async 
   assert.deepEqual({ ...rest, dfm: { needs_review: dfm.needs_review } }, offline);
   assert.equal(dfm.loupeStrip, null);
 });
+
+test("selector scopes emitted measurements to the matched DOM subtree and excludes adjacent sibling defects within 20px", async (t) => {
+  const dir = mkdtempSync(".scope-");
+  const server = createServer((req, res) =>
+    res.end(
+      `<!doctype html><style>body{margin:0}</style><button id="skew" style="display:block;width:180px;height:64px;padding-top:25px">Save</button><div id="clip" style="margin-top:20px;height:12px;overflow:hidden;font:24px/32px sans-serif">Clipped text</div>`,
+    ),
+  );
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = "http://127.0.0.1:" + server.address().port;
+  const file = dir + "/snapshot.json";
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    bin,
+    "inspect",
+    url,
+    "--selector",
+    "#skew",
+    "--no-crops",
+    "--no-daemon",
+    "--dump-snapshot",
+    file,
+    "--json",
+  ]);
+  const report = JSON.parse(stdout);
+  const snapshot = JSON.parse(readFileSync(file));
+  assert.equal(report.hasViolations, false, JSON.stringify(report.drc.violations));
+  assert.equal(report.hasReviewItems, true);
+  assert.ok(report.dfm.needs_review.every((x) => x.geometry.selector === "#skew"));
+  assert.ok(snapshot.measurements.every((m) => m.geometry.selector === "#skew"));
+  const offline = calibrateSnapshot(snapshot);
+  assert.deepEqual(report.drc, offline.drc);
+  assert.deepEqual(report.dfm.needs_review, offline.dfm.needs_review);
+});

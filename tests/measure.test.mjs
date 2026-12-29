@@ -427,3 +427,92 @@ test("in-flow text colliding with a relative z-indexed sibling inside a wider sc
   const cleanReport = calibrateSnapshot(buildMeasurementSnapshot([cleanBand]));
   assert.equal(cleanReport.drc.violations.filter((v) => v.category === "layout-overlap").length, 0);
 });
+test("surface-seam ignores separate grid cards across a layout gap while catching flush rail seams", async () => {
+  const cleanBand = await band(`<div style="display:flex;gap:20px;background:#f6f7f9;padding:10px">
+    <section style="background:#fff;width:160px;height:200px;border-radius:14px;border:1px solid #e2e8f0">Left</section>
+    <section style="background:#fff;width:180px;height:200px;border-radius:14px;border:1px solid #e2e8f0">Right</section>
+  </div>`);
+  assert.deepEqual(
+    category(extractBandMeasurements(cleanBand), "surface-seam"),
+    [],
+  );
+
+  const dirtyBand = await band(`<div style="display:flex;background:#fff">
+    <aside style="background:#f1f3f5;width:100px;height:240px"></aside>
+    <main style="background:#fff;width:280px;height:224px;margin:8px 0;border-radius:16px">Canvas</main>
+  </div>`);
+  const dirtyReport = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand]));
+  assert.equal(dirtyReport.drc.violations.filter((v) => v.category === "surface-seam").length, 2);
+});
+test("contrast-blend skips viewport-bottom clipped text slivers and text occluded by fixed bottom bars", async () => {
+  const sliverBand = await band(`<style>body{background:#111;color:#fff}</style>
+    <div style="position:absolute;top:296.5px;left:10px;color:rgba(236,242,238,0.45);font:12.5px/15px Arial">2026-08-05</div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([sliverBand])).drc.violations.filter(
+      (v) => v.category === "contrast-blend",
+    ),
+    [],
+  );
+
+  const occludedBand = await band(`<style>body{background:#fff;color:#111}</style>
+    <div style="position:absolute;top:291px;left:20px;height:16px;color:#8c8c96;font:12px/16px Arial">Under footer</div>
+    <footer style="position:fixed;left:0;right:0;bottom:0;height:40px;background:rgba(255,255,255,0.96);z-index:30"></footer>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([occludedBand])).drc.violations.filter(
+      (v) => v.category === "contrast-blend",
+    ),
+    [],
+  );
+
+  const dirtyBand = await band(`<div style="background:#111;padding:20px"><button style="background:#111;color:#1b1b1b;border:0;font:14px Arial">Washed out</button></div>`);
+  const dirtyReport = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand]));
+  assert.equal(dirtyReport.drc.violations.filter((v) => v.category === "contrast-blend").length, 1);
+});
+test("floating dropdown does not trigger divider intrusion, transparent padded overlay and button badge are not DRC violations, while full-width intruding bar is caught", async () => {
+  const cleanBand = await band(`<div style="position:relative;width:320px;height:80px;border-bottom:1px solid #cbd5e1;padding:12px;background:#fff">
+    <div style="position:relative">
+      <div style="position:absolute;top:40px;left:100px;width:160px;height:140px;z-index:10;background:#fff;border:1px solid #cbd5e1;box-shadow:0 8px 20px rgba(0,0,0,0.1)">Menu item</div>
+    </div>
+  </div>
+  <form style="position:relative;width:300px;height:90px;border:1px solid #ccc;margin-top:10px">
+    <div style="position:relative;height:60px">
+      <span aria-hidden="true" style="position:absolute;inset:0;padding:15px 18px;pointer-events:none;color:#999">Placeholder hint</span>
+    </div>
+  </form>
+  <button style="position:relative;width:110px;height:60px;overflow:hidden;border:0;margin-top:8px">
+    <span aria-hidden="true" style="position:absolute;left:7px;top:7px;padding:1px 4px;border-radius:999px;background:rgba(255,255,255,0.9);box-shadow:0 3px 10px rgba(0,0,0,0.18);pointer-events:none;font:10px Arial">2.5D</span>
+  </button>`);
+  const cleanReport = calibrateSnapshot(buildMeasurementSnapshot([cleanBand]));
+  assert.deepEqual(
+    cleanReport.drc.violations.filter((v) => ["intrusion-collision", "layer-clipping"].includes(v.category)),
+    [],
+  );
+
+  const dirtyBand = await band(`<div style="position:relative;width:320px;height:73px;border-bottom:1px solid #cbd5e1">
+    <div style="position:absolute;left:0;right:0;bottom:1px;height:4px;background:#2563eb"></div>
+  </div>`);
+  const dirtyReport = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand]));
+  assert.equal(dirtyReport.drc.violations.filter((v) => v.category === "intrusion-collision").length, 1);
+});
+test("left-square-row corner-inset excludes full-width header bars with right-aligned icons while keeping left-icon nav rows", async () => {
+  const icon = '<svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>';
+  const cleanBand = await band(`<div style="display:flex;align-items:center;justify-content:space-between;width:375px;padding:8px 16px 12px 16px;background:#fff">
+    <h1 style="font:700 18px Arial">Discover</h1>
+    <div style="display:flex;gap:8px">${icon}</div>
+  </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([cleanBand])).dfm.needs_review.filter(
+      (r) => r.category === "corner-inset",
+    ),
+    [],
+  );
+
+  const dirtyBand = await band(`<div style="display:flex;align-items:center;gap:8px;width:210px;padding:14px 14px 6px 10px;background:#eff6ff;border-radius:10px">
+    ${icon}<span>Revenue Ops</span>
+  </div>`);
+  const dirtyCi = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand])).dfm.needs_review.filter(
+    (r) => r.category === "corner-inset",
+  );
+  assert.equal(dirtyCi.length, 1);
+  assert.equal(dirtyCi[0].measurements.cornerInsetDeltaPx, 8);
+});
