@@ -293,7 +293,7 @@ export function collectDomInPage(opts = {}) {
       pointerNone,
       ariaHidden,
       insideCtrl,
-      ...(scopeRoot ? { inScope: scopeRoot.contains(el) } : {}),
+      ...(opts.scopeSelector ? { inScope: Boolean(scopeRoot && scopeRoot.contains(el)) } : {}),
       ellipsis: s.textOverflow === "ellipsis",
       disabled:
         el.matches(":disabled,[aria-disabled=true]") || Boolean(par?.disabled) || parseFloat(s.opacity) < 0.55,

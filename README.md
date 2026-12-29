@@ -109,4 +109,24 @@ npm test
 UI_DRC_BENCH=1 node --test --test-name-pattern='skip-path p95' tests/hooks.test.mjs
 ```
 
-The v1 benchmark scorecard is pending Tickets 06 and 07.
+### Measured `v1.0.0` Benchmarks (`fast` mode: `0` API calls, `0` tokens, `$0`)
+
+Evaluated across 94 Dev screens (3× runs, `std = 0` on all accuracy metrics), 10 Arena blind regression screens, and a one-time unsealed 46-screen Locked Holdout (zero post-unseal threshold tuning):
+
+| Split | Screens (Dirty / Clean) | Hard DRC eFPR | Hard DRC Precision | Combined Recall (Raw / Rendered*) | Combined FPR | Localization Hit | L2 Paired-Twin `both_right` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dev (3× runs) | 94 (45 / 49) | **0.0%** (0/49) | **100.0%** (13/13) | 88.9% (40/45) / **100.0%** (40/40) | **0.0%** (0/49) | **100.0%** (39/39) | **100.0%** (19/19) |
+| Arena | 10 (6 / 4) | **0.0%** (0/4) | **100.0%** (4/4) | **100.0%** (6/6) | **0.0%** (0/4) | **100.0%** (6/6) | — |
+| Locked Holdout (one-time) | 46 (22 / 24) | 4.2% (1/24)† | 87.5% (7/8) | 81.8% (18/22) / **90.0%** (18/20) | 12.5% (3/24) | **89.5%** (17/19) | **77.8%** (7/9) |
+
+\* Static Next.js `out/` pages where client React hydration replaced the harness-injected `[data-bench-gt]` DOM before settle (5 Dev, 2 Holdout) are reported honestly under both Raw and Rendered-defect columns.  
+† The sole Holdout hard-DRC FP is a dark-mode progress track measuring `1.096:1` against the `1.10:1` track floor (`twin-hold-sa-02-clean`); L1-physics (`0/6`), L3-adversarial (`0/6`), L3-organic (`0/3`), and RabbitVis Holdout (`0/4`) all recorded `0.0%` hard eFPR.
+
+- **Blind two-arm closed loop (`gemini-helium low` + independent visual judge `gpt-6.3-astra medium`, unseen Holdout pages):**
+  - **Dirty True-Fix arm (8 pages, DRC + DFM):** **87.5% (7/8)** visually verified fixes (`8/8` CSS root causes resolved).
+  - **Clean Do-No-Harm arm (8 hard-negative pages):** **100.0% (8/8)** zero-harm (`3/3` active-flagged pages preserved or benignly refined; `5/5` zero-touch `0 drc / 0 dfm`).
+- **Latency, memory & evidence budget:**
+  - Warm `--selector` re-check: **184 ms** live (`p50 203 ms`, `<= 300 ms`), strict DOM-subtree isolation (`0/10` adjacent-sibling leaks).
+  - Full-viewport 4-way concurrent scan: p50 **802–897 ms** (Holdout / Dev), p95 **1,649–2,042 ms**; offline snapshot replay **100% byte-identical** (`2.1 ms` for 94 Dev snapshots, `1.4 ms` for 46 Holdout snapshots).
+  - Peak RSS: **179.5–198.2 MiB** single long page (`8,000–10,400 px`), **145.4 MiB** daemon stress, **249.5–261.1 MiB** 4-way concurrent suite worker.
+  - `LoupeStrip`: `<= 768×264` (`<= 258` estimated tokens, budget `<= 300`), unmarked 2× interior pixels.

@@ -616,3 +616,11 @@ test("single-line heading with 30px line-height inside 24px overflow-hidden box 
   assert.equal(subtleReport.drc.violations.filter((v) => v.category === "vertical-clipping").length, 0);
   assert.equal(subtleReport.dfm.needs_review.filter((r) => r.category === "micro-clip").length, 1);
 });
+test("missing scopeSelector fails closed and marks all nodes out of scope", async () => {
+  await page.setContent(
+    `<style>*{margin:0;box-sizing:border-box}</style><div id="clip" style="height:12px;overflow:hidden;font:24px/32px Arial">Clipped text</div>`,
+  );
+  const nodes = await page.evaluate(collectDomInPage, { scopeSelector: "#detached-target" });
+  assert.ok(nodes.length > 0);
+  assert.ok(nodes.every((n) => n.inScope === false));
+});

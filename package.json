@@ -1,6 +1,6 @@
 {
   "name": "ui-drc",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Rendered-UI Design Rule Check: zero-token pixel caliper & 2x local microscope for coding agents.",
   "type": "module",
   "bin": {
