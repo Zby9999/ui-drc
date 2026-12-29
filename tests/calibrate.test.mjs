@@ -497,3 +497,33 @@ test("diffCalibration aligns findings by (category, selector, quantized docBbox)
   assert.equal(dupDiff.changedCount, 1);
   assert.equal(diffCalibration({}, {}).changedCount, 0);
 });
+test("text-field-surface blocks >=3px interior intrusions in DRC, routes 2-3px grazes to DFM, and respects vertical band and guard rails", () => {
+  const tfs = (overlapXPx, overlapYPx = 18, overlapYRatio = 1, flags = {}) => [
+    "layout-overlap",
+    {
+      kind: "text-field-surface",
+      overlapPx: Math.round(Math.min(overlapXPx, overlapYPx) * 1000) / 1000,
+      overlapXPx,
+      overlapYPx,
+      overlapYRatio,
+    },
+    flags,
+  ];
+  const input = snapshot(
+    tfs(7.672, 18, 1), // m0: clear DRC shell intrusion
+    tfs(3, 14, 0.78), // m1: exact 3px DRC boundary
+    tfs(2.5, 16, 0.89), // m2: 2-3px graze -> DFM
+    tfs(2, 16, 0.89), // m3: exact 2px DFM boundary
+    tfs(1.9, 16, 0.89), // m4: <2px -> silent
+    tfs(6, 5, 0.3), // m5: shallow vertical overlap (<0.45, e.g. top-border label) -> silent
+    tfs(6, 16, 0.89, { involvesClippedText: true }), // m6: clipped -> silent
+    tfs(6, 16, 0.89, { differentFloatingLayer: true }), // m7: different floating layer -> silent
+    tfs(6, 16, 0.89, { occludedByBackdrop: true }), // m8: occluded -> silent
+    tfs(6, 16, 0.89, { isAriaHidden: true }), // m9: aria-hidden -> silent
+  );
+  const r = calibrateSnapshot(input);
+  assert.deepEqual(ids(r.drc.violations), ["b0:m0", "b0:m1"]);
+  assert.equal(r.drc.violations[0].measurements.overlapPx, 7.672);
+  assert.deepEqual(ids(r.dfm.needs_review), ["b0:m2", "b0:m3"]);
+  assert.ok(r.dfm.needs_review.every((x) => !/fix|check|should|ignore|adjust/i.test(x.observation)));
+});

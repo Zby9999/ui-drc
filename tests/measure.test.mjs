@@ -669,3 +669,153 @@ test("light-mode subtle progress track (#f1f5f9 on #ffffff) routes to non-blocki
   assert.equal(lightDfm.length, 1, JSON.stringify(lightReport));
   assert.equal(lightDfm[0].measurements.surfaceKind, "track");
 });
+test("composite fieldSurface catches full shell intrusion across label tags, deduplicates text-control, routes 2-3px grazes to DFM, and stays silent on clean, inner-prefix, and floating-label inputs", async () => {
+  // (a1) Exact composite capsule bleed: <summary> overlaps gray pill shell by ~7-8px and inner "X" glyph by ~2-3px
+  const bleedSummaryBand = await band(`<style>
+    details{position:relative;width:318px;border-bottom:1px solid #e5e7eb}
+    summary{position:absolute;left:12px;top:8px;height:32px;display:flex;align-items:center;font:600 13px/18px Arial;list-style:none}
+    section{padding:8px 12px 8px 52px}
+    .row{display:grid;grid-template-columns:82px 82px;gap:4px}
+    .pill{display:flex;align-items:center;gap:2px;height:32px;padding:0 4px;border:1px solid transparent;border-radius:6px;background:#ededed}
+    .tag{width:16px;font:12px/18px Arial;color:#555}
+    input{width:54px;border:0;background:transparent;font:12px/18px Arial;color:#111}
+  </style>
+  <details open>
+    <summary>Position</summary>
+    <section><div class="row">
+      <label id="x-pill" class="pill"><span class="tag">X</span><input aria-label="Horizontal" value="958" /></label>
+      <label id="y-pill" class="pill"><span class="tag">Y</span><input aria-label="Vertical" value="240" /></label>
+    </div></section>
+  </details>`);
+  const xPill = bleedSummaryBand.nodes.find((n) => n.selector === "#x-pill");
+  const xInput = bleedSummaryBand.nodes.find((n) => n.tag === "input");
+  const detailsNode = bleedSummaryBand.nodes.find((n) => n.tag === "details");
+  assert.equal(xPill.fieldSurface, true);
+  assert.equal(xPill.ctrl, false);
+  assert.equal(xInput.isFormControl, true);
+  assert.equal(xInput.ctrl, false);
+  assert.equal(detailsNode.fieldSurface, false);
+
+  const bleedSummaryReport = calibrateSnapshot(buildMeasurementSnapshot([bleedSummaryBand]));
+  const summaryOverlaps = bleedSummaryReport.drc.violations.filter((v) => v.category === "layout-overlap");
+  assert.equal(summaryOverlaps.length, 1, JSON.stringify(summaryOverlaps));
+  assert.equal(summaryOverlaps[0].measurements.kind, "text-field-surface");
+  assert.ok(summaryOverlaps[0].measurements.overlapPx >= 6, JSON.stringify(summaryOverlaps[0].measurements));
+  assert.equal(
+    bleedSummaryReport.dfm.needs_review.filter((r) => r.category === "optical-centering").length,
+    0,
+  );
+
+  // (a2) Plain <span> label invading composite pill shell by ~5px WITHOUT touching padded inner "X" glyph
+  const shellOnlyBand = await band(`<div style="display:grid;grid-template-columns:46px 1fr;width:240px;padding:12px">
+    <span style="overflow:visible;white-space:nowrap;line-height:32px;font:600 13px/18px Arial">Position</span>
+    <label style="display:flex;align-items:center;gap:4px;height:32px;padding:0 10px;border-radius:6px;background:#ededed;width:110px">
+      <span style="font:12px/18px Arial;color:#555">X</span>
+      <input value="958" style="width:60px;border:0;background:transparent;font:12px/18px Arial" />
+    </label>
+  </div>`);
+  const shellOnlyReport = calibrateSnapshot(buildMeasurementSnapshot([shellOnlyBand]));
+  const shellOnlyOverlaps = shellOnlyReport.drc.violations.filter((v) => v.category === "layout-overlap");
+  assert.equal(shellOnlyOverlaps.length, 1, JSON.stringify(shellOnlyReport));
+  assert.equal(shellOnlyOverlaps[0].measurements.kind, "text-field-surface");
+  assert.ok(
+    shellOnlyOverlaps[0].measurements.overlapXPx >= 3 && shellOnlyOverlaps[0].measurements.overlapXPx <= 10,
+    JSON.stringify(shellOnlyOverlaps[0].measurements),
+  );
+
+  // (a3) Light 2.5px graze into shell -> DFM needs_review, NOT hard DRC
+  const grazeBand = await band(`<div style="position:relative;width:260px;height:48px;padding:8px">
+    <div style="position:absolute;left:8px;top:15px;font:14px/18px monospace;white-space:nowrap">ABCD</div>
+    <label style="position:absolute;left:39px;top:8px;display:flex;align-items:center;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;width:120px">
+      <span style="font:12px Arial;color:#555">X</span>
+      <input value="10" style="width:60px;border:0;background:transparent" />
+    </label>
+  </div>`);
+  const grazeRaw = category(extractBandMeasurements(grazeBand), "layout-overlap").filter(
+    (m) => m.metrics.kind === "text-field-surface",
+  );
+  assert.equal(grazeRaw.length, 1, JSON.stringify(grazeRaw));
+  // Ensure our fixture sits in the 2-3px graze zone
+  const grazeX = grazeRaw[0].metrics.overlapXPx;
+  assert.ok(grazeX >= 2 && grazeX < 3, `expected 2<=overlapXPx<3, got ${grazeX}`);
+  const grazeReport = calibrateSnapshot(buildMeasurementSnapshot([grazeBand]));
+  assert.equal(grazeReport.drc.violations.filter((v) => v.category === "layout-overlap").length, 0);
+  const grazeDfm = grazeReport.dfm.needs_review.filter((r) => r.category === "layout-overlap");
+  assert.equal(grazeDfm.length, 1, JSON.stringify(grazeReport));
+  assert.equal(grazeDfm[0].measurements.kind, "text-field-surface");
+
+  // (b) Clean spaced row + (c) inner prefix/inset affix + (d) Material top-border floating label -> 0 FPs
+  const cleanBand = await band(`<div style="padding:12px;display:flex;flex-direction:column;gap:18px">
+    <div style="display:flex;align-items:center;gap:8px">
+      <span style="width:64px;font:600 13px/18px Arial">Position</span>
+      <label style="display:flex;align-items:center;gap:4px;height:32px;padding:0 6px;border-radius:6px;background:#ededed;width:96px">
+        <span style="font:12px/18px Arial;color:#555">X</span>
+        <input value="958" style="width:54px;border:0;background:transparent;font:12px/18px Arial" />
+      </label>
+    </div>
+    <div style="position:relative;width:200px;height:36px">
+      <span style="position:absolute;left:10px;top:9px;font:13px/18px Arial;color:#555">$</span>
+      <input value="42" style="width:200px;height:36px;padding:0 34px 0 24px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font:13px/18px Arial" />
+      <span style="position:absolute;right:10px;top:9px;font:12px/18px Arial;color:#555">USD</span>
+    </div>
+    <div style="position:relative;width:220px;margin-top:6px">
+      <label style="position:absolute;left:12px;top:-7px;padding:0 4px;background:#fff;font:12px/14px Arial;color:#333">Email address</label>
+      <input value="a@b.co" style="width:220px;height:40px;padding:0 12px;border:1px solid #94a3b8;border-radius:6px;background:#fff;font:14px/20px Arial" />
+    </div>
+  </div>`);
+  const cleanReport = calibrateSnapshot(buildMeasurementSnapshot([cleanBand]));
+  assert.deepEqual(
+    cleanReport.drc.violations.filter((v) => v.category === "layout-overlap"),
+    [],
+    JSON.stringify(cleanReport.drc.violations),
+  );
+  assert.deepEqual(
+    cleanReport.dfm.needs_review.filter((r) => ["layout-overlap", "optical-centering"].includes(r.category)),
+    [],
+    JSON.stringify(cleanReport.dfm.needs_review),
+  );
+});
+test("narrow overflow-hidden inspector panel clipping right-side composite or standalone numeric input is caught as horizontal-overflow while wide, scrollable, or offscreen panels stay clean", async () => {
+  const panelHtml = (width, overflowX) => `<aside style="width:${width}px;overflow-x:${overflowX};overflow-y:hidden;background:#fff;padding:12px">
+    <div style="display:flex;gap:8px;width:248px">
+      <label id="x-field" style="display:flex;align-items:center;gap:4px;width:120px;height:32px;padding:0 6px;border-radius:6px;background:#ededed">
+        <span style="font:12px/18px Arial;color:#555">X</span>
+        <input value="958" style="width:84px;border:0;background:transparent;font:12px/18px Arial" />
+      </label>
+      <label id="w-field" style="display:flex;align-items:center;gap:4px;width:120px;height:32px;padding:0 6px;border-radius:6px;background:#ededed">
+        <span style="font:12px/18px Arial;color:#555">W</span>
+        <input value="1200" style="width:84px;border:0;background:transparent;font:12px/18px Arial" />
+      </label>
+    </div>
+  </aside>`;
+
+  const clippedReport = calibrateSnapshot(buildMeasurementSnapshot([await band(panelHtml(240, "hidden"))]));
+  const clippedHo = clippedReport.drc.violations.filter((v) => v.category === "horizontal-overflow");
+  assert.equal(clippedHo.length, 1, JSON.stringify(clippedReport));
+  assert.equal(clippedHo[0].geometry.selector, "#w-field");
+  assert.equal(clippedHo[0].measurements.edge, "right");
+  assert.ok(clippedHo[0].measurements.overflowPx >= 18, JSON.stringify(clippedHo[0].measurements));
+
+  // Standalone painted <input> clipped on right edge of narrow 240px panel
+  const standaloneClipBand = await band(`<aside style="width:240px;overflow:hidden;background:#fff;padding:12px">
+    <input id="wide-input" value="1200" style="width:240px;height:32px;padding:0 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font:12px/18px Arial" />
+  </aside>`);
+  const standaloneReport = calibrateSnapshot(buildMeasurementSnapshot([standaloneClipBand]));
+  const standaloneHo = standaloneReport.drc.violations.filter((v) => v.category === "horizontal-overflow");
+  assert.equal(standaloneHo.length, 1, JSON.stringify(standaloneReport));
+  assert.equal(standaloneHo[0].geometry.selector, "#wide-input");
+
+  // Clean wide panel & scrollable panel & collapsed/offscreen drawer -> 0 horizontal-overflow
+  for (const html of [
+    panelHtml(280, "hidden"),
+    panelHtml(240, "auto"),
+    `<div style="width:160px;overflow:hidden"><input value="hidden" style="transform:translateX(200px);width:120px;height:32px;border:1px solid #ccc;background:#fff" /></div>`,
+  ]) {
+    const cleanReport = calibrateSnapshot(buildMeasurementSnapshot([await band(html)]));
+    assert.deepEqual(
+      cleanReport.drc.violations.filter((v) => v.category === "horizontal-overflow"),
+      [],
+      JSON.stringify(cleanReport.drc.violations),
+    );
+  }
+});

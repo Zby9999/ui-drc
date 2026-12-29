@@ -435,16 +435,16 @@ export function buildMeasurementSnapshot(bands, meta = {}) {
 function collisions(idx, emit) {
   const stack = new Set();
   const circle = (v) => v.w >= 16 && v.w <= 64 && abs(v.w - v.h) <= 4 && min(...v.radius) >= 0.45 * min(v.w, v.h);
+  const clipped = (n, t) =>
+    idx
+      .get(n)
+      .clips.some(
+        (c) => (c.clip && (c.x > t.x || c.r < right(t))) || (c.clipY && (c.y > t.y || c.b < bottom(t))),
+      );
   function pair(a, b, u, v, kind, extra = {}, flags = {}) {
     const x = overlapX(u, v),
       y = overlapY(u, v);
     if (min(x, y) < CAPTURE_FLOORS.overlapMinPx) return;
-    const clipped = (n, t) =>
-      idx
-        .get(n)
-        .clips.some(
-          (c) => (c.clip && (c.x > t.x || c.r < right(t))) || (c.clipY && (c.y > t.y || c.b < bottom(t))),
-        );
     const inter = intersection(u, v);
     emit(
       "layout-overlap",
@@ -497,6 +497,50 @@ function collisions(idx, emit) {
       } else if ((a.ctrl || b.ctrl) && !a.lineRects && !b.lineRects) pair(a, b, a, b, "flex-adjacent");
     }
   }
+  const fieldTargets = idx.nodes.filter(
+    (b) => (b.fieldSurface || b.isFormControl) && !stack.has(b) && b.w >= 16 && b.h >= 14,
+  );
+  const fieldSurfaceHits = [];
+  if (fieldTargets.length) {
+    for (const t of idx.lines) {
+      const a = t.owner;
+      const chainA = idx.get(a).chain;
+      if (chainA.some((c) => stack.has(c))) continue;
+      const hits = [];
+      for (const b of fieldTargets) {
+        if (chainA.includes(b) || idx.get(b).chain.includes(a)) continue;
+        const ox = overlapX(t, b),
+          oy = overlapY(t, b);
+        if (ox < 2 || oy < min(t.h, b.h) * 0.45) continue;
+        if (t.y < b.y && oy <= 6) continue;
+        if (cy(t) <= b.y + 1 || cy(t) >= b.b - 1) continue;
+        const intrudesLeft = t.x < b.x - 1;
+        const intrudesRight =
+          t.r > b.r + 1 &&
+          t.r - b.r >= (b.r - t.x) * 0.5 &&
+          !(a.out && t.x >= b.x && t.x <= b.x + b.w * 0.5);
+        if (!intrudesLeft && !intrudesRight) continue;
+        hits.push({ b, ox });
+      }
+      const outerHits = hits.filter(
+        (h) => !hits.some((other) => other !== h && idx.get(h.b).chain.includes(other.b)),
+      );
+      for (const { b, ox } of outerHits) {
+        pair(a, b, t, b, "text-field-surface");
+        const inter = intersection(t, b);
+        const isClipped = !inter || clipped(a, inter) || clipped(b, inter);
+        if (
+          !isClipped &&
+          ox >= 3 &&
+          a.floatingLayerId === b.floatingLayerId &&
+          !idx.get(a).flags.isAriaHidden &&
+          !idx.get(b).flags.isAriaHidden
+        )
+          fieldSurfaceHits.push({ a, b });
+      }
+    }
+  }
+  const sameSubtree = (x, y) => x === y || idx.get(x).chain.includes(y) || idx.get(y).chain.includes(x);
   const items = [];
   for (const t of idx.lines) {
     if (idx.get(t.owner).chain.some((c) => c.ctrl || stack.has(c))) continue;
@@ -509,6 +553,14 @@ function collisions(idx, emit) {
     for (let j = i + 1; j < items.length && items[j].t.y < u.t.b; j++) {
       const v = items[j];
       if (u.a === v.a || (u.ctrl && v.ctrl)) continue;
+      if (
+        fieldSurfaceHits.some(
+          ({ a: ta, b: fb }) =>
+            (sameSubtree(u.a, ta) && idx.get(v.a).chain.includes(fb)) ||
+            (sameSubtree(v.a, ta) && idx.get(u.a).chain.includes(fb)),
+        )
+      )
+        continue;
       pair(u.a, v.a, u.t, v.t, u.ctrl || v.ctrl ? "text-control" : "text-text");
     }
 }
@@ -745,8 +797,21 @@ function textMeasurements(idx, band, emit) {
     );
   }
   for (const a of idx.nodes) {
-    const { parts } = idx.get(a);
+    const info = idx.get(a);
+    const { parts } = info;
     if ((a.bg || a.border.some(Boolean)) && parts.length) overflow(a, a);
+    const isStandalonePaintedControl =
+      a.isFormControl &&
+      !info.chain.slice(1).some((v) => v.fieldSurface) &&
+      ((a.bg && a.bgAlpha > 0.02) || a.border.some(Boolean));
+    if ((a.fieldSurface || isStandalonePaintedControl) && !info.flags.isAriaHidden) {
+      for (const c of info.clips) {
+        if (c === a || !c.clip || c.scrollX || c.fieldSurface || c.w < 40) continue;
+        const visInC = intersection(a, c);
+        if (!visInC || visInC.width < 8 || visInC.height < 8) continue;
+        overflow(a, a, c);
+      }
+    }
     const excess = a.scrollHeight - a.clientHeight;
     if (
       a.clipStrictY &&

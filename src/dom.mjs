@@ -139,6 +139,10 @@ export function collectDomInPage(opts = {}) {
       /^(button|summary)$/.test(tag) ||
       /^(button|tab|switch|menuitem|option|link)$/.test(role || "") ||
       (tag === "a" && el.hasAttribute("href"));
+    const isFormControl =
+      (tag === "input" && el.type !== "hidden") ||
+      /^(select|textarea)$/.test(tag) ||
+      /^(textbox|spinbutton|combobox|searchbox|slider)$/.test(role || "");
     const icon = /^(svg|img|canvas)$/.test(tag) || role === "img";
 
     const border = sides.map((k) => {
@@ -256,6 +260,8 @@ export function collectDomInPage(opts = {}) {
       selector: stableSelector(el),
       out,
       ctrl,
+      isFormControl,
+      fieldSurface: false,
       icon,
       border,
       padding,
@@ -306,6 +312,44 @@ export function collectDomInPage(opts = {}) {
     });
     if (par) par.children.push(n);
     map.set(el, n);
+  }
+
+  const formCtrlCount = new Int32Array(nodes.length);
+  const minFormCtrlDepth = new Int32Array(nodes.length).fill(999);
+  const hasFieldSurfaceDesc = new Uint8Array(nodes.length);
+  const nonFieldContainerTag =
+    /^(html|body|main|header|footer|nav|aside|section|article|details|fieldset|dialog|table|thead|tbody|tfoot|tr|td|th|ul|ol|menu)$/;
+  const nonFieldContainerRole =
+    /^(dialog|alertdialog|navigation|banner|main|complementary|contentinfo|region|table|grid|list|menu|menubar|toolbar|tablist)$/;
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const a = nodes[i];
+    if (a.isFormControl && !a.isSrOnly) {
+      formCtrlCount[i] += 1;
+      minFormCtrlDepth[i] = 0;
+    } else if (
+      !a.ctrl &&
+      !a.isSrOnly &&
+      !nonFieldContainerTag.test(a.tag) &&
+      !nonFieldContainerRole.test(a.role || "") &&
+      a.h >= 18 &&
+      a.h <= 64 &&
+      a.w >= 24 &&
+      a.w <= 480 &&
+      formCtrlCount[i] >= 1 &&
+      formCtrlCount[i] <= 2 &&
+      minFormCtrlDepth[i] <= 3 &&
+      !hasFieldSurfaceDesc[i] &&
+      ((a.bg && a.bgAlpha > 0.02) || a.border.filter(Boolean).length >= 3)
+    ) {
+      a.fieldSurface = true;
+    }
+    if (a.p != null) {
+      formCtrlCount[a.p] += formCtrlCount[i];
+      if (minFormCtrlDepth[i] + 1 < minFormCtrlDepth[a.p]) {
+        minFormCtrlDepth[a.p] = minFormCtrlDepth[i] + 1;
+      }
+      if (a.fieldSurface || hasFieldSurfaceDesc[i]) hasFieldSurfaceDesc[a.p] = 1;
+    }
   }
 
   let rank = 0;

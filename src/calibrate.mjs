@@ -136,6 +136,18 @@ function classify({ category, metrics: m, flags: f }, p) {
         return;
       }
       if (f.involvesClippedText) return;
+      if (m.kind === "text-field-surface") {
+        if (f.isAriaHidden || m.overlapYRatio < 0.45) return;
+        if (m.overlapXPx >= 3)
+          return block(
+            "Boxes overlap by",
+            m.overlapPx,
+            "Separate the overlapping items with gap or allow wrapping.",
+          );
+        if (m.overlapXPx >= 2)
+          return review("Text intrudes into field surface by", m.overlapPx, m.overlapXPx / 2);
+        return;
+      }
       if (m.kind === "text-text") {
         const strongRowTouch = m.overlapYPx >= 2.5 && m.overlapXPx >= 12 && m.overlapYRatio >= 0.15;
         if (m.overlapXPx < 3 || (m.overlapYRatio < 0.2 && !strongRowTouch)) return;
