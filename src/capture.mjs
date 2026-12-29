@@ -91,6 +91,7 @@ async function measure(page, band, fullPage, request, remaining, timings) {
       docOriginY: band.docOriginY + offset,
       capH: bottom - offset,
       viewportWidth: request.viewport.width,
+      viewportHeight: request.viewport.height,
     };
     const nodes = await page.evaluate(collectDomInPage, {
       originX: x,

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_POLICY, calibrateSnapshot, validateWaivers } from "../src/calibrate.mjs";
+import { DEFAULT_POLICY, calibrateSnapshot, diffCalibration, validateWaivers } from "../src/calibrate.mjs";
 
 function snapshot(...rows) {
   return {
@@ -355,4 +355,145 @@ test("vertical-clipping escalates >=5.5px CSS line-box overflow to DRC while kee
   assert.equal(microClip.drc.violations.length, 0);
   assert.equal(microClip.dfm.needs_review.length, 1);
   assert.equal(microClip.dfm.needs_review[0].category, "micro-clip");
+});
+test("vertical-clipping synchronizes measurements.clipPx with calibrated effClipPx and summary without mutating input", () => {
+  const drcInput = snapshot([
+    "vertical-clipping",
+    { clipPx: 2, lineHeightPx: 30, containerHeightPx: 24, scrollHeightPx: 30 },
+  ]);
+  const drcBefore = structuredClone(drcInput);
+  const drcReport = calibrateSnapshot(drcInput);
+  assert.equal(drcReport.drc.violations.length, 1);
+  assert.equal(drcReport.drc.violations[0].measurements.clipPx, 6);
+  assert.equal(drcReport.drc.violations[0].summary, "Text extends past the vertical clip by 6px.");
+  assert.deepEqual(drcInput, drcBefore);
+
+  const dfmInput = snapshot([
+    "vertical-clipping",
+    { clipPx: 2, lineHeightPx: 28, containerHeightPx: 24, scrollHeightPx: 28 },
+  ]);
+  const dfmReport = calibrateSnapshot(dfmInput);
+  assert.equal(dfmReport.drc.violations.length, 0);
+  assert.equal(dfmReport.dfm.needs_review.length, 1);
+  assert.equal(dfmReport.dfm.needs_review[0].measurements.clipPx, 4);
+  assert.equal(dfmReport.dfm.needs_review[0].delta, "4px");
+  assert.equal(dfmReport.dfm.needs_review[0].observation, "Text extends past the vertical clip by 4px.");
+});
+test("progress track contrast aligns with card borders: <1.07 blocks DRC, 1.07-1.10 routes to DFM, >1.10 stays quiet", () => {
+  assert.equal(DEFAULT_POLICY.drc.trackMinContrast, 1.07);
+  const track = (contrastRatio) => ["contrast-blend", { kind: "surface", surfaceKind: "track", contrastRatio }];
+  const r = calibrateSnapshot(
+    snapshot(track(1.018), track(1.069), track(1.07), track(1.096), track(1.1), track(1.11)),
+  );
+  assert.deepEqual(ids(r.drc.violations), ["b0:m0", "b0:m1"]);
+  assert.deepEqual(ids(r.dfm.needs_review), ["b0:m2", "b0:m3"]);
+  assert.ok(r.dfm.needs_review.every((x) => !/fix|check|should|increase/i.test(x.observation)));
+
+  const subtle = calibrateSnapshot(snapshot(track(1.096)));
+  assert.equal(subtle.hasViolations, false);
+  assert.equal(subtle.hasReviewItems, true);
+  assert.equal(subtle.dfm.needs_review[0].observation, "Track contrast measures 1.096:1.");
+
+  const overridden = calibrateSnapshot(snapshot(track(1.06)), { drc: { trackMinContrast: 1.05 } });
+  assert.equal(overridden.hasViolations, false);
+  assert.equal(overridden.hasReviewItems, true);
+});
+test("preview rule pool gates experimental rules off by default and routes enabled preview rules to DFM without polluting DRC", () => {
+  assert.equal(DEFAULT_POLICY.includePreview, false);
+  assert.deepEqual(DEFAULT_POLICY.previewRules, []);
+
+  const input = snapshot(
+    ["surface-seam", { seamRgbDelta: 14, gutterRgbDiff: 14, railUniformityDiff: 0 }],
+    ["vertical-clipping", { clipPx: 8 }, { isPreviewRule: true }],
+    ["sibling-alignment", { siblingDriftPx: 9 }, { isPreviewRule: true }],
+    ["horizontal-overflow", { kind: "viewport-text", overflowPx: 6 }],
+  );
+
+  // Default production mode: preview-flagged rules are gated off; non-preview production rules remain active.
+  const prod = calibrateSnapshot(input);
+  assert.deepEqual(ids(prod.drc.violations), ["b0:m0", "b0:m3"]);
+  assert.deepEqual(ids(prod.dfm.needs_review), []);
+
+  // Explicitly marking a rule in previewRules with includePreview=false suppresses it completely.
+  const suppressed = calibrateSnapshot(input, { previewRules: ["surface-seam"], includePreview: false });
+  assert.deepEqual(ids(suppressed.drc.violations), ["b0:m3"]);
+  assert.deepEqual(ids(suppressed.dfm.needs_review), []);
+
+  // includePreview=true evaluates preview rules into DFM with maturity="preview" and NEVER pollutes drc.violations.
+  const previewAll = calibrateSnapshot(input, { includePreview: true, previewRules: ["surface-seam"] });
+  assert.deepEqual(ids(previewAll.drc.violations), ["b0:m3"]);
+  assert.deepEqual(ids(previewAll.dfm.needs_review), ["b0:m0"]);
+  assert.equal(previewAll.dfm.needs_review[0].maturity, "preview");
+  assert.equal(previewAll.dfm.needs_review[0].summary, undefined);
+  assert.equal(previewAll.dfm.needs_review[0].suggestedFix, undefined);
+  assert.equal(previewAll.dfm.needs_review[0].observation, "Corner and rail differ by 14 RGB.");
+  assert.equal(previewAll.dfm.needs_review[0].delta, "14 RGB");
+
+  // includePreview=true without previewRules filter enables all preview-flagged rules into DFM (never DRC).
+  const previewFlagged = calibrateSnapshot(input, { includePreview: true });
+  assert.deepEqual(ids(previewFlagged.drc.violations), ["b0:m0", "b0:m3"]);
+  assert.deepEqual(ids(previewFlagged.dfm.needs_review), ["b0:m2", "b0:m1"]);
+  assert.ok(previewFlagged.dfm.needs_review.every((r) => r.maturity === "preview" && !r.summary && !r.suggestedFix));
+});
+test("diffCalibration aligns findings by (category, selector, quantized docBbox) and reports exact track diffs", () => {
+  const baseSnap = snapshot(
+    ["contrast-blend", { kind: "surface", surfaceKind: "track", contrastRatio: 1.096 }],
+    ["vertical-clipping", { clipPx: 8 }],
+    ["sibling-alignment", { siblingDriftPx: 9 }],
+  );
+  const baseReport = calibrateSnapshot(baseSnap, { drc: { trackMinContrast: 1.1 } });
+  const candReport = calibrateSnapshot(baseSnap);
+  const baseCopy = structuredClone(baseReport);
+  const candCopy = structuredClone(candReport);
+
+  // Identical reports -> zero diffs
+  assert.deepEqual(diffCalibration(baseReport, baseReport), {
+    addedDrc: [],
+    removedDrc: [],
+    addedDfm: [],
+    removedDfm: [],
+    changedCount: 0,
+  });
+
+  // Track 1.096 demoted from DRC to DFM -> 1 removedDrc + 1 addedDfm, changedCount = 2
+  const demotion = diffCalibration(baseReport, candReport);
+  assert.equal(demotion.addedDrc.length, 0);
+  assert.equal(demotion.removedDrc.length, 1);
+  assert.equal(demotion.removedDrc[0].sourceMeasurementId, "b0:m0");
+  assert.equal(demotion.addedDfm.length, 1);
+  assert.equal(demotion.addedDfm[0].sourceMeasurementId, "b0:m0");
+  assert.equal(demotion.removedDfm.length, 0);
+  assert.equal(demotion.changedCount, 2);
+  assert.deepEqual(baseReport, baseCopy);
+  assert.deepEqual(candReport, candCopy);
+
+  // Subpixel / 1px docBbox jitter within quantization grid stays unchanged
+  const jittered = structuredClone(candReport);
+  jittered.drc.violations[0].geometry.docBbox.x += 1.2;
+  jittered.drc.violations[0].geometry.docBbox.y += 1.4;
+  assert.equal(diffCalibration(candReport, jittered).changedCount, 0);
+
+  // Large docBbox move or selector change counts as removed + added
+  const moved = structuredClone(candReport);
+  moved.drc.violations[0].geometry.docBbox.y += 40;
+  const moveDiff = diffCalibration(candReport, moved);
+  assert.equal(moveDiff.removedDrc.length, 1);
+  assert.equal(moveDiff.addedDrc.length, 1);
+  assert.equal(moveDiff.changedCount, 2);
+
+  const renamed = structuredClone(candReport);
+  renamed.dfm.needs_review[0].geometry.selector = "#other-selector";
+  const renameDiff = diffCalibration(candReport, renamed);
+  assert.equal(renameDiff.removedDfm.length, 1);
+  assert.equal(renameDiff.addedDfm.length, 1);
+  assert.equal(renameDiff.changedCount, 2);
+
+  // Handles duplicate keys as a multiset and tolerates empty/partial inputs
+  const dup = structuredClone(candReport);
+  dup.drc.violations.push(structuredClone(dup.drc.violations[0]));
+  const dupDiff = diffCalibration(candReport, dup);
+  assert.equal(dupDiff.addedDrc.length, 1);
+  assert.equal(dupDiff.removedDrc.length, 0);
+  assert.equal(dupDiff.changedCount, 1);
+  assert.equal(diffCalibration({}, {}).changedCount, 0);
 });

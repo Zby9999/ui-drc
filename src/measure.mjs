@@ -417,7 +417,18 @@ export function buildMeasurementSnapshot(bands, meta = {}) {
       scanHeight,
       bands: descriptors,
     },
-    measurements: bands.flatMap((b, i) => extractBandMeasurements(b, descriptors[i].bandIndex)),
+    measurements: bands.flatMap((b, i) =>
+      extractBandMeasurements(
+        meta.viewport && (b.viewportWidth == null || (b.viewportHeight == null && b.viewportH == null))
+          ? {
+              ...b,
+              viewportWidth: b.viewportWidth ?? viewport.width,
+              viewportHeight: b.viewportHeight ?? b.viewportH ?? viewport.height,
+            }
+          : b,
+        descriptors[i].bandIndex,
+      ),
+    ),
   };
 }
 
@@ -673,8 +684,10 @@ function craft(a, idx, emit, band) {
       ...g.map((gap, i) => ((i % 2 ? c.clip && !c.scrollX : c.clipStrictY) ? -gap : 0)),
     );
     const side = losses.indexOf(layerClipPx);
+    const viewportW = band.viewportWidth ?? band.viewportW ?? band.capW;
+    const viewportH = band.viewportHeight ?? band.viewportH ?? band.capH;
     const isViewportRootClip =
-      /^(html|body)$/.test(c.tag) || (c.w >= band.capW - 2 && c.h >= band.capH - 2);
+      /^(html|body)$/.test(c.tag) || (c.w >= viewportW - 2 && c.h >= viewportH - 2);
     emit(
       "layer-clipping",
       a,
@@ -748,7 +761,7 @@ function textMeasurements(idx, band, emit) {
           clipPx: excess,
           topClipPx: 0,
           bottomClipPx: excess,
-          containerHeightPx: a.h,
+          containerHeightPx: a.clientHeight > 0 ? a.clientHeight : round(max(0, a.h - a.border[0] - a.border[2])),
           scrollHeightPx: a.scrollHeight,
           totalLines: parts.length,
           lineHeightPx: a.lineHeight,
@@ -790,7 +803,7 @@ function textMeasurements(idx, band, emit) {
           topClipPx,
           bottomClipPx,
           lineHeightPx: a.lineHeight,
-          containerHeightPx: c.h,
+          containerHeightPx: c.clientHeight > 0 ? c.clientHeight : round(max(0, c.h - c.border[0] - c.border[2])),
           scrollHeightPx: c.scrollHeight,
           totalLines: idx.get(c).parts.length,
         },

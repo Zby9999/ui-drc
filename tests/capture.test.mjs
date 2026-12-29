@@ -197,3 +197,39 @@ test("selector scopes emitted measurements to the matched DOM subtree and exclud
   assert.deepEqual(report.drc, offline.drc);
   assert.deepEqual(report.dfm.needs_review, offline.dfm.needs_review);
 });
+
+test("full-page banded stripes compare isViewportRootClip against viewport height rather than stripe height", async (t) => {
+  const dir = mkdtempSync(".fullpage-rootclip-");
+  const server = createServer((req, res) =>
+    res.end(`<!doctype html><style>*{margin:0;box-sizing:border-box}body{width:1280px;height:1400px;background:#f8fafc}</style>
+      <div style="height:200px">Header</div>
+      <section id="clip-section" style="width:1280px;height:360px;overflow:hidden;padding:0 24px">
+        <div style="width:1232px;height:360px;background:#fff;border-radius:12px;box-shadow:0 16px 32px 0 rgba(15,23,42,0.2)">Elevated section</div>
+      </section>`),
+  );
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = "http://127.0.0.1:" + server.address().port;
+  const file = dir + "/snapshot.json";
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    bin,
+    "inspect",
+    url,
+    "--viewport",
+    "1280x800",
+    "--full-page",
+    "--no-crops",
+    "--no-daemon",
+    "--dump-snapshot",
+    file,
+  ]);
+  const report = JSON.parse(stdout);
+  const snapshot = JSON.parse(readFileSync(file));
+  const lc = snapshot.measurements.filter((m) => m.category === "layer-clipping");
+  assert.ok(lc.length >= 1, JSON.stringify(snapshot.measurements));
+  assert.ok(lc.every((m) => m.flags.isViewportRootClip === false), JSON.stringify(lc));
+  assert.equal(report.dfm.needs_review.filter((r) => r.category === "layer-clipping").length, 1);
+});

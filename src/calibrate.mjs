@@ -1,7 +1,8 @@
 import { overlapRatio } from "./geometry.mjs";
+export const PREVIEW_RULES = Object.freeze([]);
 export const DEFAULT_POLICY = Object.freeze({
   optical: Object.freeze({ ruler: "hybrid", wHostFloor: 0.22, loupeOuterTicks: false }),
-  drc: Object.freeze({ cardBorderMinContrast: 1.07, textMinContrast: 1.85 }),
+  drc: Object.freeze({ cardBorderMinContrast: 1.07, trackMinContrast: 1.07, textMinContrast: 1.85 }),
   dfm: Object.freeze({ maxReviewItems: 3, maxLoupeTokens: 300 }),
   guards: Object.freeze({
     suppressOccludedByBackdrop: true,
@@ -17,6 +18,8 @@ export const DEFAULT_POLICY = Object.freeze({
     suppressLeftSquareAnchor: true,
     maxRailUniformityDiff: 6,
   }),
+  previewRules: Object.freeze([]),
+  includePreview: false,
 });
 
 function classify({ category, metrics: m, flags: f }, p) {
@@ -150,14 +153,22 @@ function classify({ category, metrics: m, flags: f }, p) {
         m.scrollHeightPx != null && m.containerHeightPx != null ? m.scrollHeightPx - m.containerHeightPx : 0;
       const lineBoxOver =
         m.lineHeightPx != null && m.containerHeightPx != null ? m.lineHeightPx - m.containerHeightPx : 0;
-      const effClipPx = Math.max(m.clipPx, Math.min(scrollOver, lineBoxOver));
+      const effClipPx = Math.round(Math.max(m.clipPx, Math.min(scrollOver, lineBoxOver)) * 1000) / 1000;
+      const measurements = effClipPx !== m.clipPx ? { ...m, clipPx: effClipPx, rawClipPx: m.clipPx } : m;
       if (f.clippedFullLine || effClipPx >= 5.5)
-        return block(
-          "Text extends past the vertical clip by",
-          effClipPx,
-          "Increase available height or allow vertical scrolling.",
-        );
-      if (m.clipPx >= 3.5) return review("Text extends past the vertical clip by", m.clipPx, m.clipPx / 3.5);
+        return {
+          ...block(
+            "Text extends past the vertical clip by",
+            effClipPx,
+            "Increase available height or allow vertical scrolling.",
+          ),
+          measurements,
+        };
+      if (effClipPx >= 3.5)
+        return {
+          ...review("Text extends past the vertical clip by", effClipPx, effClipPx / 3.5),
+          measurements,
+        };
       return;
     }
     case "horizontal-overflow": {
@@ -223,13 +234,15 @@ function classify({ category, metrics: m, flags: f }, p) {
           ":1",
         );
       if (f.isControlOrHeading && r <= 3) return review("Text contrast measures", r, 3 / r, ":1");
-    } else if (m.surfaceKind === "track" && r < 1.1) {
-      return block(
-        "Track contrast measures",
-        r,
-        "Increase contrast between the track and its surround.",
-        ":1",
-      );
+    } else if (m.surfaceKind === "track") {
+      if (r < p.drc.trackMinContrast)
+        return block(
+          "Track contrast measures",
+          r,
+          "Increase contrast between the track and its surround.",
+          ":1",
+        );
+      if (r <= 1.1) return review("Track contrast measures", r, 1.1 / r, ":1");
     } else if (m.surfaceKind === "card" && m.labelMaxContrastRatio >= 3) {
       if (r < p.drc.cardBorderMinContrast)
         return block(
@@ -301,8 +314,22 @@ export function uniqueFindings(items) {
   return result;
 }
 
+function mergePolicy(policy = {}) {
+  const merged = {};
+  for (const [k, v] of Object.entries(DEFAULT_POLICY)) {
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      merged[k] = { ...v, ...(policy[k] && typeof policy[k] === "object" ? policy[k] : {}) };
+    } else {
+      merged[k] = policy[k] !== undefined ? policy[k] : v;
+    }
+  }
+  return merged;
+}
+
 export function calibrateSnapshot(snapshot, policy = {}, waivers = []) {
-  const p = Object.fromEntries(Object.entries(DEFAULT_POLICY).map(([k, v]) => [k, { ...v, ...policy[k] }]));
+  const p = mergePolicy(policy);
+  const builtInPreview = new Set(PREVIEW_RULES);
+  const explicitPreview = new Set(Array.isArray(p.previewRules) ? p.previewRules : []);
   const path = waivers.length ? new URL(snapshot.meta.url || "/", "https://local.invalid").pathname : "";
   const active = validateWaivers(waivers).filter((w) => routeMatches(w.route, path));
   const violations = [],
@@ -311,6 +338,13 @@ export function calibrateSnapshot(snapshot, policy = {}, waivers = []) {
   for (const row of snapshot.measurements) {
     const rules = row.flags.waivedAttrRules;
     if (rules?.includes("*")) throw new TypeError("Wildcard attribute waiver");
+    const isBuiltInPreview = builtInPreview.has(row.category) || Boolean(row.flags.isPreviewRule);
+    const isExplicitPreview = explicitPreview.has(row.category);
+    const isPreview = isBuiltInPreview || isExplicitPreview;
+    if (isPreview) {
+      if (!p.includePreview) continue;
+      if (isBuiltInPreview && explicitPreview.size > 0 && !isExplicitPreview) continue;
+    }
     const result = classify(row, p);
     if (!result) continue;
     const selector = row.geometry.selector;
@@ -327,14 +361,31 @@ export function calibrateSnapshot(snapshot, policy = {}, waivers = []) {
       });
       continue;
     }
+    const { measurements: calibratedMetrics, ...verdict } = result;
+    let payload = verdict;
+    let isDrc = Boolean(verdict.summary);
+    if (isPreview) {
+      if (verdict.summary) {
+        const deltaMatch = verdict.summary.match(/(-?\d+(?:\.\d+)?(?:\s*RGB|:1|px))\.\s*$/);
+        payload = {
+          observation: verdict.summary,
+          ...(deltaMatch ? { delta: deltaMatch[1] } : {}),
+          score: 1,
+          maturity: "preview",
+        };
+      } else {
+        payload = { ...verdict, maturity: "preview" };
+      }
+      isDrc = false;
+    }
     const finding = {
       sourceMeasurementId: row.measurementId,
       category: row.category,
       geometry: row.geometry,
-      measurements: row.metrics,
-      ...result,
+      measurements: calibratedMetrics ?? row.metrics,
+      ...payload,
     };
-    (result.summary ? violations : reviews).push(finding);
+    (isDrc ? violations : reviews).push(finding);
   }
   const top = [],
     drc = uniqueFindings(violations);
@@ -344,4 +395,49 @@ export function calibrateSnapshot(snapshot, policy = {}, waivers = []) {
     if (top.filter((x) => x.category === item.category).length < 2) top.push(item);
   }
   return assembleReport(drc, top, uniqueFindings(waived));
+}
+
+function quantizeBox(box, grid = 4) {
+  if (!box) return "0,0,0,0";
+  const q = (v) => Math.round((Number(v) || 0) / grid) * grid;
+  return `${q(box.x)},${q(box.y)},${q(box.width)},${q(box.height)}`;
+}
+
+function findingKey(item, grid = 4) {
+  const g = item?.geometry;
+  const selector = g?.selector ?? item?.selector ?? "";
+  const box = g?.docBbox ?? g?.viewportBbox ?? g?.captureBox;
+  return `${item?.category ?? ""}|${selector}|${quantizeBox(box, grid)}`;
+}
+
+function diffTrack(beforeList = [], afterList = [], grid = 4) {
+  const beforeBuckets = new Map();
+  for (const item of beforeList) {
+    const k = findingKey(item, grid);
+    const bucket = beforeBuckets.get(k);
+    if (bucket) bucket.push(item);
+    else beforeBuckets.set(k, [item]);
+  }
+  const added = [];
+  for (const item of afterList) {
+    const k = findingKey(item, grid);
+    const bucket = beforeBuckets.get(k);
+    if (bucket?.length) bucket.shift();
+    else added.push(item);
+  }
+  const removed = [];
+  for (const bucket of beforeBuckets.values()) removed.push(...bucket);
+  return { added, removed };
+}
+
+export function diffCalibration(baselineResult, candidateResult, { quantizePx = 4 } = {}) {
+  const drc = diffTrack(baselineResult?.drc?.violations, candidateResult?.drc?.violations, quantizePx);
+  const dfm = diffTrack(baselineResult?.dfm?.needs_review, candidateResult?.dfm?.needs_review, quantizePx);
+  return {
+    addedDrc: drc.added,
+    removedDrc: drc.removed,
+    addedDfm: dfm.added,
+    removedDfm: dfm.removed,
+    changedCount: drc.added.length + drc.removed.length + dfm.added.length + dfm.removed.length,
+  };
 }

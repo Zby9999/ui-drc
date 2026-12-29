@@ -624,3 +624,48 @@ test("missing scopeSelector fails closed and marks all nodes out of scope", asyn
   assert.ok(nodes.length > 0);
   assert.ok(nodes.every((n) => n.inScope === false));
 });
+test("isViewportRootClip compares container height against viewport height rather than full-page stripe capH", async () => {
+  const b = await band(`<div id="banner" style="overflow:hidden;width:400px;height:299px">
+    <div style="width:380px;height:299px;margin:0 10px;background:#fff;border-radius:12px;box-shadow:0 12px 28px 0 rgba(15,23,42,0.18)">Card</div>
+  </div>`);
+  // Simulate a 300px banded stripe inside an 800px-tall viewport: a 299px full-width container is NOT viewport-root.
+  const stripedBand = { ...b, viewportWidth: 400, viewportHeight: 800 };
+  const ms = category(extractBandMeasurements(stripedBand), "layer-clipping");
+  assert.equal(ms.length, 1);
+  assert.equal(ms[0].flags.isViewportRootClip, false);
+  const report = calibrateSnapshot(buildMeasurementSnapshot([stripedBand], { viewport: { width: 400, height: 800 } }));
+  assert.equal(report.dfm.needs_review.filter((r) => r.category === "layer-clipping").length, 1);
+});
+test("vertical-clipping subtracts padding-box height rather than border-box height for bordered clipping containers", async () => {
+  const dirtyBand = await band(
+    `<h2 style="height:28px;border:2px solid #cbd5e1;line-height:30px;overflow:hidden;font-size:20px;font-weight:700">Bordered Clipped Heading</h2>`,
+  );
+  const dirtySnap = buildMeasurementSnapshot([dirtyBand]);
+  const vcRaw = category(dirtySnap.measurements, "vertical-clipping");
+  assert.equal(vcRaw.length, 1);
+  assert.equal(vcRaw[0].metrics.containerHeightPx, 24);
+  const dirtyReport = calibrateSnapshot(dirtySnap);
+  const vc = dirtyReport.drc.violations.filter((v) => v.category === "vertical-clipping");
+  assert.equal(vc.length, 1, JSON.stringify(dirtyReport));
+  assert.equal(vc[0].measurements.clipPx, 6);
+  assert.equal(vc[0].summary, "Text extends past the vertical clip by 6px.");
+
+  const cleanBand = await band(
+    `<h2 style="height:28px;border:2px solid #cbd5e1;line-height:24px;overflow:hidden;font-size:16px;font-weight:700">Bordered Clean Heading</h2>`,
+  );
+  const cleanReport = calibrateSnapshot(buildMeasurementSnapshot([cleanBand]));
+  assert.equal(cleanReport.drc.violations.filter((v) => v.category === "vertical-clipping").length, 0);
+});
+test("light-mode subtle progress track (#f1f5f9 on #ffffff) routes to non-blocking DFM while collapsed dark track stays DRC", async () => {
+  const lightTrackBand = await band(`<style>body{background:#ffffff}</style>
+    <div style="padding:16px">
+      <div style="width:240px;height:7px;border-radius:999px;background:#f1f5f9">
+        <div style="width:120px;height:100%;border-radius:999px;background:#2563eb"></div>
+      </div>
+    </div>`);
+  const lightReport = calibrateSnapshot(buildMeasurementSnapshot([lightTrackBand]));
+  assert.equal(lightReport.drc.violations.filter((v) => v.category === "contrast-blend").length, 0);
+  const lightDfm = lightReport.dfm.needs_review.filter((r) => r.category === "contrast-blend");
+  assert.equal(lightDfm.length, 1, JSON.stringify(lightReport));
+  assert.equal(lightDfm[0].measurements.surfaceKind, "track");
+});
