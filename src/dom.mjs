@@ -2,6 +2,50 @@
 // 100% framework-agnostic: zero hardcoded app classes or selectors.
 
 /**
+ * Single owner of physical visual-hiding detection (sr-only / screen-reader clips).
+ * Covers:
+ *  (a) zero-area CSS `clip: rect(t, r, b, l)` (r <= l || b <= t),
+ *  (b) near-total `clip-path: inset(...)` (opposite percentage sum >= 99%),
+ *  (c) tiny clipped sr-only strip (`<= 2x2`, or out-of-flow `w <= 2`) with `overflow-x: hidden|clip`.
+ */
+export function isVisuallyHiddenSrOnly(rect, style) {
+  const w = rect?.w ?? rect?.width ?? 0;
+  const h = rect?.h ?? rect?.height ?? 0;
+  const clip = String(style?.clip || "").trim();
+  const rectMatch = clip.match(/^rect\(\s*([^,\s)]+)[,\s]+([^,\s)]+)[,\s]+([^,\s)]+)[,\s]+([^,\s)]+)\s*\)$/i);
+  if (rectMatch) {
+    const [t, r, b, l] = rectMatch.slice(1).map((v) => (/^auto$/i.test(v) ? NaN : parseFloat(v)));
+    if ((!Number.isNaN(r) && !Number.isNaN(l) && r <= l) || (!Number.isNaN(b) && !Number.isNaN(t) && b <= t)) {
+      return true;
+    }
+  }
+  const clipPath = String(style?.clipPath || "").trim();
+  const insetMatch = clipPath.match(/^inset\(\s*([^)]+)\s*\)$/i);
+  if (insetMatch) {
+    const tokens = insetMatch[1]
+      .split(/\bround\b/i)[0]
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length >= 1 && tokens.length <= 4) {
+      const pct = (tok) => {
+        if (tok.endsWith("%")) return parseFloat(tok);
+        const n = parseFloat(tok);
+        return Number.isFinite(n) && n >= 0 ? 0 : NaN;
+      };
+      const [a, b = a, c = a, d = b] = tokens.map(pct);
+      if (a + c >= 99 || b + d >= 99) return true;
+    }
+  }
+  const ovX = style?.overflowX || style?.overflow || "";
+  const isOutOfFlow = /^(absolute|fixed)$/i.test(style?.position || "");
+  if (((w <= 2 && h <= 2) || (isOutOfFlow && w <= 2)) && (ovX === "hidden" || ovX === "clip")) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Runs inside Chromium via page.evaluate(collectDom, options).
  * Coordinates are returned in capture-frame CSS pixels (relative to originX, originY),
  * alongside document coordinates (docX, docY) for cross-band deduplication.
@@ -111,6 +155,44 @@ export function collectDomInPage(opts = {}) {
     return m ? parseFloat(m[1]) > 0.02 : true;
   };
 
+  // Keep in sync with exported isVisuallyHiddenSrOnly (collectDomInPage is serialized via page.evaluate).
+  const isVisuallyHidden = (rect, style) => {
+    const w = rect?.w ?? rect?.width ?? 0;
+    const h = rect?.h ?? rect?.height ?? 0;
+    const clip = String(style?.clip || "").trim();
+    const rectMatch = clip.match(/^rect\(\s*([^,\s)]+)[,\s]+([^,\s)]+)[,\s]+([^,\s)]+)[,\s]+([^,\s)]+)\s*\)$/i);
+    if (rectMatch) {
+      const [t, r, b, l] = rectMatch.slice(1).map((v) => (/^auto$/i.test(v) ? NaN : parseFloat(v)));
+      if ((!Number.isNaN(r) && !Number.isNaN(l) && r <= l) || (!Number.isNaN(b) && !Number.isNaN(t) && b <= t)) {
+        return true;
+      }
+    }
+    const clipPath = String(style?.clipPath || "").trim();
+    const insetMatch = clipPath.match(/^inset\(\s*([^)]+)\s*\)$/i);
+    if (insetMatch) {
+      const tokens = insetMatch[1]
+        .split(/\bround\b/i)[0]
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      if (tokens.length >= 1 && tokens.length <= 4) {
+        const pct = (tok) => {
+          if (tok.endsWith("%")) return parseFloat(tok);
+          const n = parseFloat(tok);
+          return Number.isFinite(n) && n >= 0 ? 0 : NaN;
+        };
+        const [ta, tb = ta, tc = ta, td = tb] = tokens.map(pct);
+        if (ta + tc >= 99 || tb + td >= 99) return true;
+      }
+    }
+    const ovX = style?.overflowX || style?.overflow || "";
+    const isOutOfFlow = /^(absolute|fixed)$/i.test(style?.position || "");
+    if (((w <= 2 && h <= 2) || (isOutOfFlow && w <= 2)) && (ovX === "hidden" || ovX === "clip")) {
+      return true;
+    }
+    return false;
+  };
+
   let nextTextNodeId = 1;
   const sides = ["Top", "Right", "Bottom", "Left"];
   const corners = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"];
@@ -198,10 +280,7 @@ export function collectDomInPage(opts = {}) {
 
     const lineClamp = parseInt(s.webkitLineClamp || s.lineClamp || "0", 10) || 0;
     const isHeading = /^h[1-6]$/.test(tag) || el.closest("h1,h2,h3,h4,h5,h6") !== null;
-    const isSrOnly =
-      (a.w <= 2 && a.h <= 2 && (s.overflow === "hidden" || s.overflowX === "hidden")) ||
-      s.clip === "rect(0px, 0px, 0px, 0px)" ||
-      s.clipPath === "inset(50%)";
+    const isSrOnly = isVisuallyHidden(a, s);
 
     const isTopLayer = el.matches(":modal,:popover-open");
     const hasBackdropFilter = s.backdropFilter !== "none" && !!s.backdropFilter;

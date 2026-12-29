@@ -779,3 +779,214 @@ test("optical centering, superscript icon-alignment, tall card grids, top-cap ri
   assert.deepEqual(ids(r.drc.violations), []);
   assert.deepEqual(ids(r.dfm.needs_review), ["b0:m1"]);
 });
+test("top-level suppressAriaHidden guard unifies decorative suppression across all rules while preserving vertical-clipping with visible sibling lines", () => {
+  assert.equal(DEFAULT_POLICY.guards.suppressAriaHidden, true);
+  const input = snapshot(
+    ["horizontal-overflow", { kind: "non-ellipsis-clip", overflowPx: 24, containerWidthPx: 1280 }, { isAriaHidden: true }],
+    ["layout-overlap", { kind: "text-control", overlapPx: 8, overlapYRatio: 0.9 }, { isAriaHidden: true }],
+    ["icon-alignment", { iconOffsetPx: 4, iconHeightPx: 16, m1OffsetPx: 4, m2OffsetPx: 4, m3OffsetPx: 4 }, { isAriaHidden: true }],
+    ["sibling-alignment", { siblingDriftPx: 10 }, { isAriaHidden: true }],
+    ["concentric-radius", { outerRadiusPx: 14, innerRadiusPx: 14, insetPx: 4, concentricRadiusDeltaPx: 4 }, { isAriaHidden: true }],
+    ["surface-seam", { seamRgbDelta: 24, gutterRgbDiff: 24, railUniformityDiff: 0 }, { isAriaHidden: true }],
+    ["contrast-blend", { kind: "text", contrastRatio: 1.1, apcaLc: 0 }, { isAriaHidden: true }],
+    ["vertical-clipping", { clipPx: 20 }, { isAriaHidden: true, clippedFullLine: true, hasVisibleSiblingLineInClip: false }],
+    ["vertical-clipping", { clipPx: 20 }, { isAriaHidden: true, clippedFullLine: true, hasVisibleSiblingLineInClip: true }],
+  );
+  const r = calibrateSnapshot(input);
+  assert.deepEqual(ids(r.drc.violations), ["b0:m8"]);
+  assert.deepEqual(ids(r.dfm.needs_review), []);
+
+  // Opting out via guards.suppressAriaHidden: false re-enables aria-hidden findings
+  const optOut = calibrateSnapshot(input, { guards: { suppressAriaHidden: false } });
+  assert.ok(ids(optOut.drc.violations).includes("b0:m0"), JSON.stringify(ids(optOut.drc.violations)));
+  assert.ok(ids(optOut.drc.violations).includes("b0:m6"), JSON.stringify(ids(optOut.drc.violations)));
+});
+test("v1.2 geometry physics pack: symmetric switch thumb, text-control graze, layer-clipping bounds, text-only m1, tall micro-clip, and tiny caret", () => {
+  // 1. intrusion-collision: symmetric centered compact 14x14 thumb (2px/2px) -> 0 DRC; asymmetric / <=0px / large -> STILL DRC
+  const thumbClean = calibrateSnapshot(
+    snapshot([
+      "intrusion-collision",
+      { edge: "top", clearancePx: 2, oppositeGapPx: 2, asymmetryPx: 0, elementWidthPx: 14, elementHeightPx: 14 },
+    ]),
+  );
+  assert.deepEqual(ids(thumbClean.drc.violations), []);
+  assert.deepEqual(ids(thumbClean.dfm.needs_review), []);
+
+  const thumbDirty = calibrateSnapshot(
+    snapshot(
+      ["intrusion-collision", { edge: "top", clearancePx: 0, oppositeGapPx: 0, asymmetryPx: 0, elementWidthPx: 14, elementHeightPx: 14 }],
+      ["intrusion-collision", { edge: "top", clearancePx: 2, oppositeGapPx: 2, asymmetryPx: 0, elementWidthPx: 32, elementHeightPx: 32 }],
+      ["intrusion-collision", { edge: "top", clearancePx: 1, oppositeGapPx: 6, asymmetryPx: 5, elementWidthPx: 14, elementHeightPx: 14 }],
+    ),
+  );
+  assert.deepEqual(ids(thumbDirty.drc.violations), ["b0:m0", "b0:m1", "b0:m2"]);
+
+  // 2. layout-overlap (text-control): 0.032 vertical graze -> 0 DRC; 0.85 real overlap -> STILL DRC
+  const tcReport = calibrateSnapshot(
+    snapshot(
+      ["layout-overlap", { kind: "text-control", overlapPx: 2, overlapXPx: 235.8, overlapYPx: 2, overlapYRatio: 0.032 }],
+      ["layout-overlap", { kind: "text-control", overlapPx: 12, overlapXPx: 40, overlapYPx: 12, overlapYRatio: 0.85 }],
+    ),
+  );
+  assert.deepEqual(ids(tcReport.drc.violations), ["b0:m1"]);
+
+  // 3. layer-clipping (non-open-popover):
+  //   - focus-ring with isViewportRootClip -> 0 DFM
+  //   - focus-ring with layerClipPx > spreadAndBlurPx + 2 (element box cropped, e.g. 935px vs 1px ring) -> 0 DFM
+  //   - elevation-shadow < 6px or < 60% of spreadAndBlurPx -> 0 DFM
+  //   - elevation-shadow flush-width lateral (left/right, gapL<=2, gapR<=2, gapB>=spread) -> 0 DFM
+  //   - genuine focus-ring (5px vs 5px) & genuine bottom elevation-shadow (28px vs 28px) -> STILL DFM
+  const lcSnap = {
+    schemaVersion: 1,
+    meta: { url: "https://example.test/lc", viewport: { width: 1280, height: 800 } },
+    measurements: [
+      {
+        measurementId: "b0:m0",
+        category: "layer-clipping",
+        metrics: { kind: "focus-ring", edge: "right", layerClipPx: 2, spreadAndBlurPx: 2 },
+        flags: { isViewportRootClip: true },
+        geometry: { bandIndex: 0, selector: "#vp-ring", captureBox: { x: 100, y: 100, width: 100, height: 40 }, parentCaptureBox: { x: 0, y: 0, width: 1280, height: 800 }, viewportBbox: { x: 100, y: 100, width: 100, height: 40 }, docBbox: { x: 100, y: 100, width: 100, height: 40 } },
+      },
+      {
+        measurementId: "b0:m1",
+        category: "layer-clipping",
+        metrics: { kind: "focus-ring", edge: "right", layerClipPx: 935.6, spreadAndBlurPx: 1 },
+        flags: { isViewportRootClip: false },
+        geometry: { bandIndex: 0, selector: "#offclip-img", captureBox: { x: 800, y: 200, width: 400, height: 300 }, parentCaptureBox: { x: 0, y: 200, width: 600, height: 300 }, viewportBbox: { x: 800, y: 200, width: 400, height: 300 }, docBbox: { x: 800, y: 200, width: 400, height: 300 } },
+      },
+      {
+        measurementId: "b0:m2",
+        category: "layer-clipping",
+        metrics: { kind: "elevation-shadow", edge: "left", layerClipPx: 3, spreadAndBlurPx: 3 },
+        flags: { isViewportRootClip: false },
+        geometry: { bandIndex: 0, selector: "#tiny-shadow", captureBox: { x: 40, y: 40, width: 200, height: 40 }, parentCaptureBox: { x: 40, y: 20, width: 200, height: 400 }, viewportBbox: { x: 40, y: 40, width: 200, height: 40 }, docBbox: { x: 40, y: 40, width: 200, height: 40 } },
+      },
+      {
+        measurementId: "b0:m3",
+        category: "layer-clipping",
+        metrics: { kind: "elevation-shadow", edge: "right", layerClipPx: 8, spreadAndBlurPx: 26 },
+        flags: { isViewportRootClip: false },
+        geometry: { bandIndex: 0, selector: "#tail-shadow", captureBox: { x: 18, y: 120, width: 287, height: 184 }, parentCaptureBox: { x: 0, y: 100, width: 323, height: 500 }, viewportBbox: { x: 18, y: 120, width: 287, height: 184 }, docBbox: { x: 18, y: 120, width: 287, height: 184 } },
+      },
+      {
+        measurementId: "b0:m4",
+        category: "layer-clipping",
+        metrics: { kind: "elevation-shadow", edge: "left", layerClipPx: 23, spreadAndBlurPx: 24 },
+        flags: { isViewportRootClip: false },
+        geometry: { bandIndex: 0, selector: "#flush-pricing-head", captureBox: { x: 201, y: 41, width: 353, height: 334 }, parentCaptureBox: { x: 200, y: 40, width: 355, height: 1111 }, viewportBbox: { x: 201, y: 41, width: 353, height: 334 }, docBbox: { x: 201, y: 41, width: 353, height: 334 } },
+      },
+      {
+        measurementId: "b0:m5",
+        category: "layer-clipping",
+        metrics: { kind: "focus-ring", edge: "bottom", layerClipPx: 5, spreadAndBlurPx: 5 },
+        flags: { isViewportRootClip: false },
+        geometry: { bandIndex: 0, selector: "#real-ring", captureBox: { x: 10, y: 500, width: 100, height: 40 }, parentCaptureBox: { x: 0, y: 480, width: 120, height: 60 }, viewportBbox: { x: 10, y: 500, width: 100, height: 40 }, docBbox: { x: 10, y: 500, width: 100, height: 40 } },
+      },
+      {
+        measurementId: "b0:m6",
+        category: "layer-clipping",
+        metrics: { kind: "elevation-shadow", edge: "bottom", layerClipPx: 28, spreadAndBlurPx: 40 },
+        flags: { isViewportRootClip: false },
+        geometry: { bandIndex: 0, selector: "#real-shadow", captureBox: { x: 600, y: 500, width: 280, height: 120 }, parentCaptureBox: { x: 590, y: 500, width: 300, height: 132 }, viewportBbox: { x: 600, y: 500, width: 280, height: 120 }, docBbox: { x: 600, y: 500, width: 280, height: 120 } },
+      },
+    ],
+  };
+  const lcReport = calibrateSnapshot(lcSnap);
+  assert.deepEqual(ids(lcReport.drc.violations), []);
+  assert.deepEqual(ids(lcReport.dfm.needs_review).sort(), ["b0:m5", "b0:m6"]);
+
+  // 4. optical-centering (text-only): !padHAsym && |m1.hDeltaPx| < 2.5 zeros m3.hDeltaPx, keeping vertical & asymmetric intact
+  const optSnap = snapshot(
+    [
+      "optical-centering",
+      {
+        opticalRulers: {
+          controlKind: "text-only",
+          m1: { vDeltaPx: 0.2, hDeltaPx: 0.328 },
+          m2: { vOffsetPx: 0.2, hOffsetPx: -4.2 },
+          m3: { vDeltaPx: 0.2, hDeltaPx: -4.994 },
+        },
+        padTopPx: 10,
+        padRightPx: 20,
+        padBottomPx: 10,
+        padLeftPx: 20,
+      },
+      { isHorizontallyCentered: true, isVerticallyCentered: true },
+    ],
+    [
+      "optical-centering",
+      {
+        opticalRulers: {
+          controlKind: "text-only",
+          m1: { vDeltaPx: -5.5, hDeltaPx: 0.3 },
+          m2: { vOffsetPx: -5.5, hOffsetPx: -4.2 },
+          m3: { vDeltaPx: -5.5, hDeltaPx: -4.9 },
+        },
+        padTopPx: 10,
+        padRightPx: 20,
+        padBottomPx: 10,
+        padLeftPx: 20,
+      },
+      { isHorizontallyCentered: true, isVerticallyCentered: true },
+    ],
+    [
+      "optical-centering",
+      {
+        opticalRulers: {
+          controlKind: "text-only",
+          m1: { vDeltaPx: 0, hDeltaPx: 5.8 },
+          m2: { vOffsetPx: 0, hOffsetPx: 5.8 },
+          m3: { vDeltaPx: 0, hDeltaPx: 5.8 },
+        },
+        padTopPx: 10,
+        padRightPx: 14,
+        padBottomPx: 10,
+        padLeftPx: 22,
+      },
+      { isHorizontallyCentered: true, isVerticallyCentered: true },
+    ],
+  );
+  const optReport = calibrateSnapshot(optSnap);
+  assert.deepEqual(ids(optReport.dfm.needs_review).sort(), ["b0:m1", "b0:m2"]);
+
+  // 5. micro-clip: !inkTouchesClipEdge && parentH > lineHeightPx + 0.5 -> 0 DFM; parentH <= lineHeightPx -> STILL DFM
+  const mcSnap = {
+    schemaVersion: 1,
+    meta: { url: "https://example.test/mc", viewport: { width: 1280, height: 800 } },
+    measurements: [
+      {
+        measurementId: "b0:m0",
+        category: "micro-clip",
+        metrics: { microClipPx: 2, inkTouchesClipEdge: false, lineHeightPx: 14 },
+        flags: {},
+        geometry: { bandIndex: 0, selector: "#tall-no-ink", captureBox: { x: 10, y: 10, width: 80, height: 17 }, parentCaptureBox: { x: 10, y: 10, width: 80, height: 15 }, viewportBbox: { x: 10, y: 10, width: 80, height: 17 }, docBbox: { x: 10, y: 10, width: 80, height: 17 } },
+      },
+      {
+        measurementId: "b0:m1",
+        category: "micro-clip",
+        metrics: { microClipPx: 1, inkTouchesClipEdge: false, lineHeightPx: 16 },
+        flags: {},
+        geometry: { bandIndex: 0, selector: "#tight-no-ink", captureBox: { x: 10, y: 80, width: 80, height: 17 }, parentCaptureBox: { x: 10, y: 80, width: 80, height: 16 }, viewportBbox: { x: 10, y: 80, width: 80, height: 17 }, docBbox: { x: 10, y: 80, width: 80, height: 17 } },
+      },
+      {
+        measurementId: "b0:m2",
+        category: "micro-clip",
+        metrics: { microClipPx: 2, inkTouchesClipEdge: true, lineHeightPx: 14 },
+        flags: {},
+        geometry: { bandIndex: 0, selector: "#tall-with-ink", captureBox: { x: 10, y: 150, width: 80, height: 17 }, parentCaptureBox: { x: 10, y: 150, width: 80, height: 15 }, viewportBbox: { x: 10, y: 150, width: 80, height: 17 }, docBbox: { x: 10, y: 150, width: 80, height: 17 } },
+      },
+    ],
+  };
+  const mcReport = calibrateSnapshot(mcSnap);
+  assert.deepEqual(ids(mcReport.dfm.needs_review).sort(), ["b0:m1", "b0:m2"]);
+
+  // 6. icon-alignment: 4px dropdown caret with |iconOffsetPx| < 2.8 -> 0 DFM; >= 2.8 or normal 14px icon -> STILL DFM
+  const iaReport = calibrateSnapshot(
+    snapshot(
+      ["icon-alignment", { iconOffsetPx: -2.23, iconHeightPx: 4, labelHeightPx: 11, m1OffsetPx: -2, m2OffsetPx: -2.1, m3OffsetPx: -1.9 }],
+      ["icon-alignment", { iconOffsetPx: 3.4, iconHeightPx: 4, labelHeightPx: 11, m1OffsetPx: 3.2, m2OffsetPx: 3.4, m3OffsetPx: 3.1 }],
+      ["icon-alignment", { iconOffsetPx: -2.4, iconHeightPx: 14, labelHeightPx: 12, m1OffsetPx: -2.4, m2OffsetPx: -2.4, m3OffsetPx: -2.4 }],
+    ),
+  );
+  assert.deepEqual(ids(iaReport.dfm.needs_review).sort(), ["b0:m1", "b0:m2"]);
+});

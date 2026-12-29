@@ -2,7 +2,7 @@ import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import sharp from "sharp";
-import { collectDomInPage, debugComparePaintOrderVsHitTest } from "../src/dom.mjs";
+import { collectDomInPage, debugComparePaintOrderVsHitTest, isVisuallyHiddenSrOnly } from "../src/dom.mjs";
 import { apcaLc, extractBandMeasurements, buildMeasurementSnapshot } from "../src/measure.mjs";
 import { calibrateSnapshot } from "../src/calibrate.mjs";
 
@@ -1183,4 +1183,101 @@ test("apcaLc computes APCA-W3 0.0.98G-4g signed lightness contrast and measures 
     .map((v) => v.geometry.selector)
     .sort();
   assert.deepEqual(contrastSelectors, ["#dark-collapse", "#overlay-washout", "#white-washout"]);
+});
+test("isVisuallyHiddenSrOnly filters 1x44, zero-area clip:rect, and >=99% clip-path:inset on both self and outer link", async () => {
+  // Pure function unit checks
+  assert.equal(isVisuallyHiddenSrOnly({ w: 1, h: 44 }, { position: "absolute", overflowX: "hidden" }), true);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 2, h: 44 }, { position: "fixed", overflowX: "clip" }), true);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 1, h: 1 }, { position: "static", overflow: "hidden" }), true);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 80, h: 20 }, { clip: "rect(1px, 1px, 1px, 1px)" }), true);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 80, h: 20 }, { clip: "rect(0px, 0px, 0px, 0px)" }), true);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 80, h: 20 }, { clipPath: "inset(0px 0px 99.9% 99.9%)" }), true);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 80, h: 20 }, { clipPath: "inset(50%)" }), true);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 80, h: 20 }, { clipPath: "inset(100%)" }), true);
+  // Negative controls: real visible elements must stay false
+  assert.equal(isVisuallyHiddenSrOnly({ w: 80, h: 20 }, { clip: "rect(0px, 80px, 20px, 0px)", clipPath: "none" }), false);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 80, h: 20 }, { clipPath: "inset(10% 10% 10% 10%)" }), false);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 1, h: 44 }, { position: "static", overflowX: "hidden" }), false);
+  assert.equal(isVisuallyHiddenSrOnly({ w: 120, h: 44 }, { position: "absolute", overflowX: "hidden" }), false);
+
+  // Real Chromium render: Apple-style sr-only nav labels inside 30px overflow-hidden <a> must emit 0 horizontal-overflow
+  const b = await band(`<nav style="display:flex;gap:12px;padding:12px">
+    <a id="nav-strip" href="#a" style="position:relative;display:inline-block;width:30px;height:44px;overflow:hidden">
+      <span style="position:absolute;width:1px;height:44px;overflow:hidden;white-space:nowrap">MacBook Pro Navigation</span>
+    </a>
+    <a id="nav-rect" href="#b" style="position:relative;display:inline-block;width:30px;height:44px;overflow:hidden">
+      <span style="position:absolute;width:80px;height:20px;clip:rect(1px, 1px, 1px, 1px);white-space:nowrap">iPad Pro Navigation</span>
+    </a>
+    <a id="nav-inset" href="#c" style="position:relative;display:inline-block;width:30px;height:44px;overflow:hidden">
+      <span style="position:absolute;width:80px;height:20px;clip-path:inset(0 0 99.9% 99.9%);white-space:nowrap">iPhone Navigation</span>
+    </a>
+  </nav>`);
+  const ho = category(extractBandMeasurements(b), "horizontal-overflow");
+  assert.deepEqual(ho, [], JSON.stringify(ho));
+});
+test("measure.mjs single-ownership scroll/clip guards: c.scrollY off-by-one, inner scrollY scrolled-out text, and >2px box-cropped focus-ring", async () => {
+  // 1. inScrollYContainer off-by-one: shadow directly inside overflow-y:auto; overflow-x:hidden container (c.scrollY === true)
+  const scrollShadowBand = await band(`<aside id="sidebar-scroll" style="width:200px;height:200px;overflow-y:auto;overflow-x:hidden;padding:12px 0">
+    <button id="sidebar-cta" style="width:200px;height:38px;border:0;background:#fff;box-shadow:0 8px 24px 0 rgba(0,0,0,0.2)">New project</button>
+    <div style="height:400px"></div>
+  </aside>`);
+  const lcScroll = category(extractBandMeasurements(scrollShadowBand), "layer-clipping");
+  assert.equal(lcScroll.length, 1, JSON.stringify(lcScroll));
+  assert.equal(lcScroll[0].flags.inScrollYContainer, true);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([scrollShadowBand])).dfm.needs_review.filter(
+      (r) => r.category === "layer-clipping",
+    ),
+    [],
+  );
+
+  // 2. Inner scrollY scrolled-out text must NOT emit vertical-clipping or micro-clip against outer overflow-y:hidden shell
+  await page.setContent(`<style>*{margin:0;box-sizing:border-box}body{font:14px/18px Arial}</style>
+  <div id="workbench" style="width:320px;height:260px;overflow:hidden">
+    <div style="height:60px;background:#eee">Header</div>
+    <div id="chat-flow" style="height:200px;overflow-y:auto;background:#fff">
+      <div id="scrolled-past" style="height:18px">Scrolled completely out of inner chat scroll</div>
+      <div style="height:400px;padding-top:60px">Visible chat body</div>
+    </div>
+  </div>`);
+  // Scroll chat-flow down 64px so #scrolled-past sits at y = 60 - 64 = -4px (clipped 4px by #workbench y=0,
+  // yet completely above #chat-flow y=60 because bottom = 14px <= 60px!)
+  await page.evaluate(() => {
+    document.querySelector("#chat-flow").scrollTop = 64;
+  });
+  const scrollNodes = await page.evaluate(collectDomInPage);
+  const fullRaw = await sharp(await page.screenshot()).removeAlpha().raw().toBuffer();
+  await page.addStyleTag({
+    content:
+      "*{-webkit-text-fill-color:transparent!important}svg,img,canvas,[role=img]{visibility:hidden!important}",
+  });
+  const baseRaw = await sharp(await page.screenshot()).removeAlpha().raw().toBuffer();
+  const scrolledBand = { nodes: scrollNodes, fullRaw, baseRaw, capW: 400, capH: 300, imgW: 800, imgH: 600 };
+  const scrolledMs = extractBandMeasurements(scrolledBand);
+  assert.deepEqual(
+    scrolledMs.filter(
+      (m) =>
+        (m.category === "vertical-clipping" || m.category === "micro-clip") &&
+        m.geometry.selector === "#scrolled-past",
+    ),
+    [],
+    JSON.stringify(scrolledMs.filter((m) => m.geometry.selector === "#scrolled-past")),
+  );
+
+  // 3. Off-clip / >2px box-cropped focus-ring (like cropped gallery/parallax images) is skipped in measure.mjs,
+  // while genuine tight focus-ring (boxClipPx === 0) is still emitted.
+  const cropRingBand = await band(`<div style="padding:12px">
+    <div style="width:160px;height:60px;overflow:hidden;position:relative">
+      <div id="cropped-gallery" style="width:240px;height:50px;background:#eef;box-shadow:0 0 0 2px #2563eb">Cropped</div>
+    </div>
+    <div style="width:160px;height:40px;overflow:hidden;margin-top:12px">
+      <button id="tight-ring" style="width:120px;height:40px;border:0;background:#fff;box-shadow:0 0 0 4px #2563eb">Focus</button>
+    </div>
+  </div>`);
+  const lcCrop = category(extractBandMeasurements(cropRingBand), "layer-clipping");
+  assert.deepEqual(
+    lcCrop.map((m) => m.geometry.selector),
+    ["#tight-ring"],
+    JSON.stringify(lcCrop),
+  );
 });

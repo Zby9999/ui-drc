@@ -215,8 +215,21 @@ function bandIndex(band) {
     };
   });
   const get = (a) => states[a.n];
+  const isScrolledOutBefore = (a, box, cIdx) => {
+    const { chain } = states[a.n];
+    const end = typeof cIdx === "number" ? cIdx : chain.indexOf(cIdx);
+    if (end <= 0) return false;
+    const br = right(box),
+      bb = bottom(box);
+    return chain.slice(0, end).some(
+      (v) =>
+        (v.scrollY && (bb <= v.y || box.y >= v.b)) ||
+        (v.scrollX && (br <= v.x || box.x >= v.r)),
+    );
+  };
   return Object.freeze({
     get,
+    isScrolledOutBefore,
     px,
     lines,
     panels,
@@ -872,9 +885,10 @@ function craft(a, idx, emit, band) {
     const side = losses.indexOf(layerClipPx);
     const kind = floating && boxClipPx >= 0.5 ? "open-popover" : ring ? "focus-ring" : "elevation-shadow";
     if (kind === "open-popover" && isFalsePopover) continue;
+    if (kind !== "open-popover" && (boxClipPx > 2 || !intersection(a, c))) continue;
     const cIdx = info.chain.indexOf(c);
     const inScrollYContainer =
-      (cIdx > 0 && info.chain.slice(0, cIdx).some((v) => v.scrollY)) ||
+      (cIdx > 0 && info.chain.slice(0, cIdx + 1).some((v) => v.scrollY)) ||
       (/^(dialog|alertdialog)$/.test(a.role || "") && info.chain.some((v) => v.scrollY));
     const viewportW = band.viewportWidth ?? band.viewportW ?? band.capW;
     const viewportH = band.viewportHeight ?? band.viewportH ?? band.capH;
@@ -987,6 +1001,7 @@ function textMeasurements(idx, band, emit) {
     for (const c of info.clips) {
       if (c.clip && !c.scrollX) overflow(a, t, c);
       if (!c.clipStrictY) continue;
+      if (idx.isScrolledOutBefore(a, t, info.chain.indexOf(c))) continue;
       const topClipPx = c.y + c.border[0] - t.y,
         bottomClipPx = t.b - c.b + c.border[2],
         clipPx = max(topClipPx, bottomClipPx);
