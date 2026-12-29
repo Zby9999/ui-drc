@@ -103,6 +103,16 @@ function classify({ category, metrics: m, flags: f }, p) {
       return offset("Inner radius differs from the concentric radius by", m.concentricRadiusDeltaPx);
     case "sibling-alignment":
       return offset("Center offset from the sibling median measures", m.siblingDriftPx);
+    case "media-object-balance": {
+      if (f.isAriaHidden || f.isTopAligned || Math.abs(m.topOffsetPx) <= 4 || Math.abs(m.centerOffsetPx) <= 3.5)
+        return;
+      if (m.topOffsetPx <= 5 || Math.abs(m.centerOffsetPx) < 4.5) return;
+      const hasBottomOverhang = m.bottomOverhangPx >= 2;
+      const hasPeerDrift = Boolean(f.hasPeerRows && f.peersCentered && Math.abs(m.peerCenterDriftPx ?? 0) >= 3.5);
+      if (!hasBottomOverhang && !hasPeerDrift) return;
+      const score = (Math.abs(m.centerOffsetPx) / 4.5) * (hasBottomOverhang && hasPeerDrift ? 1.25 : 1);
+      return review("Media row content center offset measures", m.centerOffsetPx, score);
+    }
     case "micro-clip":
       if (
         !f.hasLineClamp &&

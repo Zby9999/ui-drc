@@ -80,6 +80,7 @@ const labels = {
   "optical-centering": "centering",
   "icon-alignment": "icon offset",
   "sibling-alignment": "row offset",
+  "media-object-balance": "row balance",
   "concentric-radius": "radius",
   "contrast-blend": "contrast",
   "layout-overlap": "overlap",

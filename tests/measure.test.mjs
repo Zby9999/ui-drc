@@ -819,3 +819,90 @@ test("narrow overflow-hidden inspector panel clipping right-side composite or st
     );
   }
 });
+test("media-object-balance catches sunken progress-bar upload row while silencing centered siblings, top-aligned tall cards, and centered avatar rows", async () => {
+  const thumbSvg =
+    '<div style="width:48px;height:48px;border-radius:8px;background:#cbd5e1;flex:none;display:grid;place-items:center"><svg width="24" height="24" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3" fill="#475569"/></svg></div>';
+  const uploadBand = await band(`<div style="background:#fff;padding:12px;width:360px">
+    <ul style="list-style:none;padding:0;display:flex;flex-direction:column;gap:14px">
+      <li id="row-uploading" style="display:flex;align-items:flex-start;gap:12px">
+        ${thumbSvg}
+        <div style="flex:1;padding-top:8px;display:flex;flex-direction:column;gap:4px">
+          <div style="font:600 13px/16px Arial;color:#0f172a">Studio-24.webp</div>
+          <div style="font:400 12px/14px Arial;color:#475569">Uploading 62%</div>
+          <div role="progressbar" style="margin-top:2px;height:4px;border-radius:999px;background:#cbd5e1;overflow:hidden"><div style="width:62%;height:100%;background:#2563eb"></div></div>
+        </div>
+      </li>
+      <li id="row-done-1" style="display:flex;align-items:center;gap:12px">
+        ${thumbSvg}
+        <div style="flex:1;padding-top:3px;display:flex;flex-direction:column;gap:4px">
+          <div style="font:600 13px/16px Arial;color:#0f172a">Runner.webp</div>
+          <div style="font:400 12px/14px Arial;color:#475569">Uploaded</div>
+        </div>
+      </li>
+      <li id="row-done-2" style="display:flex;align-items:center;gap:12px">
+        ${thumbSvg}
+        <div style="flex:1;padding-top:3px;display:flex;flex-direction:column;gap:4px">
+          <div style="font:600 13px/16px Arial;color:#0f172a">Close-up.png</div>
+          <div style="font:400 12px/14px Arial;color:#475569">Uploaded</div>
+        </div>
+      </li>
+    </ul>
+  </div>`);
+  const uploadSnap = buildMeasurementSnapshot([uploadBand]);
+  const rawMob = category(uploadSnap.measurements, "media-object-balance");
+  assert.equal(rawMob.length, 3, JSON.stringify(rawMob));
+  const row1 = rawMob.find((m) => m.geometry.selector === "#row-uploading");
+  assert.ok(row1, "expected #row-uploading measurement");
+  assert.equal(row1.metrics.kind, "media-object-balance");
+  assert.ok(row1.metrics.topOffsetPx >= 7 && row1.metrics.topOffsetPx <= 10, JSON.stringify(row1.metrics));
+  assert.ok(row1.metrics.centerOffsetPx >= 5.5 && row1.metrics.centerOffsetPx <= 7.5, JSON.stringify(row1.metrics));
+  assert.ok(row1.metrics.bottomOverhangPx >= 3 && row1.metrics.bottomOverhangPx <= 5, JSON.stringify(row1.metrics));
+  assert.ok(row1.metrics.peerCenterDriftPx >= 3.5, JSON.stringify(row1.metrics));
+  assert.equal(row1.flags.hasProgressBar, true);
+  assert.equal(row1.flags.hasPeerRows, true);
+
+  const report = calibrateSnapshot(uploadSnap);
+  assert.equal(report.drc.violations.length, 0, JSON.stringify(report.drc.violations));
+  const mobFindings = report.dfm.needs_review.filter((r) => r.category === "media-object-balance");
+  assert.equal(mobFindings.length, 1, JSON.stringify(report.dfm.needs_review));
+  assert.equal(mobFindings[0].geometry.selector, "#row-uploading");
+
+  // (b) Clean top-aligned multi-paragraph media card stays silent
+  const topCardBand = await band(`<div style="background:#fff;padding:12px;width:360px">
+    <div id="card-top-aligned" style="display:flex;align-items:flex-start;gap:12px">
+      ${thumbSvg}
+      <div style="flex:1;display:flex;flex-direction:column;gap:6px">
+        <div style="font:600 14px/16px Arial;color:#0f172a">Release notes</div>
+        <p style="font:400 13px/18px Arial;color:#334155">Multi-paragraph media cards intentionally align the first line to the top edge of the thumbnail.</p>
+        <p style="font:400 13px/18px Arial;color:#334155">Additional paragraphs extend well below the thumbnail bottom without implying misalignment.</p>
+      </div>
+    </div>
+  </div>`);
+  const topCardReport = calibrateSnapshot(buildMeasurementSnapshot([topCardBand]));
+  assert.deepEqual(
+    topCardReport.dfm.needs_review.filter((r) => r.category === "media-object-balance"),
+    [],
+    JSON.stringify(topCardReport.dfm.needs_review),
+  );
+
+  // (c) Clean single-line & 2-line centered avatar rows stay silent
+  const avatarBand = await band(`<div style="background:#fff;padding:12px;width:360px;display:flex;flex-direction:column;gap:12px">
+    <div id="avatar-1line" style="display:flex;align-items:center;gap:10px">
+      <div style="width:40px;height:40px;border-radius:50%;background:#94a3b8;flex:none"></div>
+      <div style="flex:1;font:600 14px/18px Arial;color:#0f172a">Alex Rivera</div>
+    </div>
+    <div id="avatar-2line" style="display:flex;align-items:center;gap:12px">
+      <div style="width:48px;height:48px;border-radius:50%;background:#94a3b8;flex:none"></div>
+      <div style="flex:1;display:flex;flex-direction:column;gap:2px">
+        <div style="font:600 14px/18px Arial;color:#0f172a">Jordan Lee</div>
+        <div style="font:400 12px/16px Arial;color:#475569">Design Engineer</div>
+      </div>
+    </div>
+  </div>`);
+  const avatarReport = calibrateSnapshot(buildMeasurementSnapshot([avatarBand]));
+  assert.deepEqual(
+    avatarReport.dfm.needs_review.filter((r) => r.category === "media-object-balance"),
+    [],
+    JSON.stringify(avatarReport.dfm.needs_review),
+  );
+});

@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_POLICY, calibrateSnapshot, diffCalibration, validateWaivers } from "../src/calibrate.mjs";
+import {
+  DEFAULT_POLICY,
+  PREVIEW_RULES,
+  calibrateSnapshot,
+  diffCalibration,
+  validateWaivers,
+} from "../src/calibrate.mjs";
 
 function snapshot(...rows) {
   return {
@@ -526,4 +532,66 @@ test("text-field-surface blocks >=3px interior intrusions in DRC, routes 2-3px g
   assert.equal(r.drc.violations[0].measurements.overlapPx, 7.672);
   assert.deepEqual(ids(r.dfm.needs_review), ["b0:m2", "b0:m3"]);
   assert.ok(r.dfm.needs_review.every((x) => !/fix|check|should|ignore|adjust/i.test(x.observation)));
+});
+test("media-object-balance flags sunken rows in default DFM only, supports preview gating, and silences top-aligned and centered rows", () => {
+  assert.equal(PREVIEW_RULES.includes("media-object-balance"), false);
+  const mob = (topOffsetPx, centerOffsetPx, bottomOverhangPx, peerCenterDriftPx = 0, flags = {}) => [
+    "media-object-balance",
+    {
+      kind: "media-object-balance",
+      topOffsetPx,
+      centerOffsetPx,
+      bottomOverhangPx,
+      peerCenterDriftPx,
+      thumbHeightPx: 48,
+      bodyVisHeightPx: Math.round((48 + bottomOverhangPx - topOffsetPx) * 1000) / 1000,
+    },
+    {
+      isTopAligned: Math.abs(topOffsetPx) <= 4,
+      hasPeerRows: Math.abs(peerCenterDriftPx) > 0,
+      peersCentered: Math.abs(peerCenterDriftPx) > 0,
+      hasProgressBar: bottomOverhangPx >= 2,
+      ...flags,
+    },
+  ];
+
+  const input = snapshot(
+    mob(8.5, 6.25, 4, 4.75), // m0: sunken upload row with overhang + peer drift -> DFM
+    mob(8, 1.5, -5, 0, { hasPeerRows: true, peersCentered: true, hasProgressBar: false }), // m1: clean centered sibling row -> silent
+    mob(1.5, 36, 70.5, 0, { isTopAligned: true, hasPeerRows: false, hasProgressBar: false }), // m2: clean top-aligned tall card -> silent
+    mob(8.5, 6.25, 4, 0, { hasPeerRows: false, peersCentered: false, hasProgressBar: true }), // m3: standalone sunken row with overhang -> DFM
+    mob(10, 5.5, 1, 4.5, { hasPeerRows: true, peersCentered: true, hasProgressBar: false }), // m4: peer-drift sunken row without overhang -> DFM
+    mob(14, 7, 0, 0, { hasPeerRows: false, peersCentered: false, hasProgressBar: false }), // m5: bottom-aligned short content inside thumb, no peers -> silent
+    mob(8.5, 6.25, 4, 4.75, { occludedByOpaqueOverlay: true }), // m6: occluded -> silent
+  );
+
+  // Graduated default mode: routes sunken rows strictly to DFM (never DRC), neutral observation
+  const prod = calibrateSnapshot(input);
+  assert.equal(prod.hasViolations, false);
+  assert.equal(prod.drc.violations.length, 0);
+  assert.equal(prod.dfm.needs_review.length, 2); // category diversity cap of 2 in top-3 DFM
+  assert.deepEqual(ids(prod.dfm.needs_review), ["b0:m0", "b0:m3"]);
+  assert.ok(
+    prod.dfm.needs_review.every(
+      (x) =>
+        x.category === "media-object-balance" &&
+        !x.summary &&
+        !x.suggestedFix &&
+        !/fix|check|should|ignore|adjust|align/i.test(x.observation),
+    ),
+  );
+
+  // Explicit preview gating can still suppress or tag preview maturity
+  const suppressed = calibrateSnapshot(input, { previewRules: ["media-object-balance"], includePreview: false });
+  assert.equal(suppressed.hasReviewItems, false);
+  const previewTagged = calibrateSnapshot(input, { previewRules: ["media-object-balance"], includePreview: true });
+  assert.equal(previewTagged.hasViolations, false);
+  assert.ok(previewTagged.dfm.needs_review.every((x) => x.maturity === "preview"));
+
+  // Standalone check on m4 (peer drift without overhang)
+  const peerOnly = calibrateSnapshot(
+    snapshot(mob(10, 5.5, 1, 4.5, { hasPeerRows: true, peersCentered: true, hasProgressBar: false })),
+  );
+  assert.equal(peerOnly.hasViolations, false);
+  assert.deepEqual(ids(peerOnly.dfm.needs_review), ["b0:m0"]);
 });

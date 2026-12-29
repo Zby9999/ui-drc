@@ -386,6 +386,7 @@ export function extractBandMeasurements(band, index = band.bandIndex ?? 0) {
     surfaces(a, idx, emit, band);
   }
   collisions(idx, emit);
+  mediaObjectBalance(idx, emit);
   textMeasurements(idx, band, emit);
   return out;
 }
@@ -1092,5 +1093,169 @@ function surfaces(a, idx, emit, band) {
         rail,
       );
     }
+  }
+}
+
+function mediaObjectBalance(idx, emit) {
+  const isSquareThumb = (el) => {
+    if (el.w < 32 || el.w > 64 || el.h < 32 || el.h > 64 || abs(el.w - el.h) > 8 || el.isFormControl)
+      return false;
+    const info = idx.get(el);
+    if (el.icon || info.icons.length > 0) return true;
+    if ((el.bg && el.bgAlpha > 0.02) || el.border.some(Boolean))
+      return info.parts.length <= 1 && (info.parts[0]?.text.length ?? 0) <= 4;
+    return false;
+  };
+  const isProgressTrack = (v) => {
+    if (v.w < 16 || v.h < 2 || v.h > 20) return false;
+    if (v.role === "progressbar" || v.tag === "progress") return true;
+    if (idx.get(v).parts.length || v.w < 24 || v.h > 16 || v.w < 3 * v.h) return false;
+    if (!((v.bg && v.bgAlpha > 0.04) || v.border.filter(Boolean).length >= 3)) return false;
+    return (
+      idx.kids(v).some((k) => k.bg && k.bgAlpha > 0.04 && k.h >= 0.6 * v.h) ||
+      (v.h >= 2 && max(...v.radius) >= 1)
+    );
+  };
+  const countTextRows = (boxes) => {
+    if (!boxes.length) return 0;
+    const sorted = [...boxes].sort((u, v) => u.y - v.y);
+    let rows = 1,
+      rowTop = sorted[0].y,
+      rowBot = bottom(sorted[0]);
+    for (let i = 1; i < sorted.length; i++) {
+      const b = sorted[i],
+        bBot = bottom(b);
+      const ov = min(rowBot, bBot) - max(rowTop, b.y);
+      if (ov > 0.4 * min(rowBot - rowTop, b.height)) {
+        rowTop = min(rowTop, b.y);
+        rowBot = max(rowBot, bBot);
+      } else {
+        rows++;
+        rowTop = b.y;
+        rowBot = bBot;
+      }
+    }
+    return rows;
+  };
+  const candidates = [];
+  for (const row of idx.nodes) {
+    if (!row.flex || /^column/.test(row.flexDir || "")) continue;
+    const flow = idx.kids(row).filter((c) => !c.out);
+    if (flow.length < 2) continue;
+    const starts = flow.length >= 3 && flow[0].w <= 28 && flow[0].h <= 28 ? [0, 1] : [0];
+    let thumb = null,
+      body = null;
+    for (const i of starts) {
+      const t = flow[i],
+        b = flow[i + 1];
+      if (
+        t &&
+        b &&
+        isSquareThumb(t) &&
+        !b.icon &&
+        !b.isFormControl &&
+        b.w >= 48 &&
+        b.x >= t.r + 4 &&
+        overlapY(t, b) > 0
+      ) {
+        thumb = t;
+        body = b;
+        break;
+      }
+    }
+    if (!thumb || !body) continue;
+    const visInBody = (box, owner) => {
+      let cur = rect(box);
+      for (const c of idx.get(owner).clips) {
+        if (c !== body && !idx.get(c).chain.includes(body)) continue;
+        cur = intersection(cur, c);
+        if (!cur || cur.width <= 0 || cur.height <= 0) return null;
+      }
+      return cur;
+    };
+    const visTexts = [];
+    for (const t of idx.get(body).parts) {
+      if (t.owner.floatingLayerId !== body.floatingLayerId || idx.get(t.owner).flags.isAriaHidden) continue;
+      const v = visInBody(t, t.owner);
+      if (v) visTexts.push(v);
+    }
+    if (!visTexts.length) continue;
+    const visTracks = [];
+    const stack = [...idx.kids(body)];
+    while (stack.length) {
+      const v = stack.pop();
+      if (v.floatingLayerId !== body.floatingLayerId || idx.get(v).flags.isAriaHidden) continue;
+      if (isProgressTrack(v)) {
+        const vb = visInBody(v, v);
+        if (vb) visTracks.push(vb);
+      } else {
+        for (const k of idx.kids(v)) stack.push(k);
+      }
+    }
+    const lineRowCount = countTextRows(visTexts);
+    if (lineRowCount < 2 && !visTracks.length) continue;
+    const bodyVis = union([...visTexts, ...visTracks]);
+    if (!bodyVis) continue;
+    const topOffsetPx = round(bodyVis.y - thumb.y);
+    const centerOffsetPx = round(bodyVis.y + bodyVis.height / 2 - cy(thumb));
+    const bottomOverhangPx = round(bodyVis.y + bodyVis.height - thumb.b);
+    candidates.push({
+      row,
+      thumb,
+      bodyVis,
+      topOffsetPx,
+      centerOffsetPx,
+      bottomOverhangPx,
+      thumbHeightPx: round(thumb.h),
+      bodyVisHeightPx: round(bodyVis.height),
+      lineRowCount,
+      hasProgressBar: visTracks.length > 0,
+    });
+  }
+  for (const item of candidates) {
+    const p1 = idx.parent(item.row);
+    const p2 = p1 ? idx.parent(p1) : null;
+    const peers = candidates.filter((other) => {
+      const op1 = idx.parent(other.row);
+      const op2 = op1 ? idx.parent(op1) : null;
+      const sameList = (p1 && op1 === p1) || (p2 && op1 !== p1 && op2 === p2);
+      if (!sameList) return false;
+      if (abs(other.thumb.w - item.thumb.w) > 6 || abs(other.thumb.h - item.thumb.h) > 6) return false;
+      if (abs(other.thumb.x - item.thumb.x) > 8) return false;
+      return other === item || overlapY(other.row, item.row) <= 2;
+    });
+    const hasPeerRows = peers.length >= 2;
+    const refOffset =
+      peers.length >= 3
+        ? round(median(peers.map((p) => p.centerOffsetPx)))
+        : peers.length === 2
+          ? peers.find((p) => p !== item).centerOffsetPx
+          : null;
+    const peerCenterDriftPx = refOffset != null ? round(item.centerOffsetPx - refOffset) : 0;
+    const peersCentered = refOffset != null && abs(refOffset) <= 2.5;
+    emit(
+      "media-object-balance",
+      item.row,
+      {
+        kind: "media-object-balance",
+        topOffsetPx: item.topOffsetPx,
+        centerOffsetPx: item.centerOffsetPx,
+        bottomOverhangPx: item.bottomOverhangPx,
+        peerCenterDriftPx,
+        peerMedianCenterOffsetPx: refOffset,
+        peerCount: peers.length,
+        thumbHeightPx: item.thumbHeightPx,
+        bodyVisHeightPx: item.bodyVisHeightPx,
+        lineRowCount: item.lineRowCount,
+      },
+      {
+        isTopAligned: abs(item.topOffsetPx) <= 4,
+        hasPeerRows,
+        peersCentered,
+        hasProgressBar: item.hasProgressBar,
+      },
+      item.row,
+      union([item.thumb, item.bodyVis]),
+    );
   }
 }
