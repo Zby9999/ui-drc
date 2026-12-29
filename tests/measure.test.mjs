@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import sharp from "sharp";
 import { collectDomInPage, debugComparePaintOrderVsHitTest } from "../src/dom.mjs";
-import { extractBandMeasurements, buildMeasurementSnapshot } from "../src/measure.mjs";
+import { apcaLc, extractBandMeasurements, buildMeasurementSnapshot } from "../src/measure.mjs";
 import { calibrateSnapshot } from "../src/calibrate.mjs";
 
 let browser, page;
@@ -929,9 +929,9 @@ test("box-shadow on CTA button does not mask collapsed text contrast, gradient t
   assert.equal(ctaCb.length, 1, JSON.stringify(ctaReport));
   assert.equal(ctaCb[0].geometry.selector, "#elevated-cta");
 
-  // cb-05: heading over subtle gradient background collapsing to <1.40:1 must fire Hard DRC in default geometry profile
+  // cb-05: heading over subtle gradient background collapsing to APCA |Lc| < 10 must fire Hard DRC in default geometry profile
   const gradBand = await band(`<section style="padding:24px;background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%)">
-    <h1 id="ghost-heading" style="font:700 24px/30px Arial;color:#e4e7ec">Ghost Headline</h1>
+    <h1 id="ghost-heading" style="font:700 24px/30px Arial;color:#eef1f5">Ghost Headline</h1>
   </section>`);
   const gradReport = calibrateSnapshot(buildMeasurementSnapshot([gradBand]));
   assert.equal(
@@ -982,7 +982,7 @@ test("top-paint occlusion hides back-layer portals behind hero images, aria-hidd
 
   // Transparent stretched-link overlay must NOT hide genuine collapsed text beneath it
   const stretchedBand = await band(`<div style="position:relative;width:280px;height:80px;background:#ffffff;padding:16px">
-    <p id="real-ghost" style="font:14px/20px Arial;color:#e5e7eb">Invisible card text</p>
+    <p id="real-ghost" style="font:14px/20px Arial;color:#f1f5f9">Invisible card text</p>
     <a href="#card" style="position:absolute;inset:0;background:transparent"></a>
   </div>`);
   assert.equal(
@@ -1126,4 +1126,61 @@ test("CSS pseudo-element icons, tight display headings, rotated empty-AABB corne
     calibrateSnapshot(buildMeasurementSnapshot([navbarBand])).drc.violations.filter((v) => v.category === "intrusion-collision"),
     [],
   );
+});
+test("apcaLc computes APCA-W3 0.0.98G-4g signed lightness contrast and measures text & overlay apcaLc", async () => {
+  // Known-good APCA-W3 0.0.98G-4g reference literals
+  assert.equal(apcaLc(224, 224, 223, 255, 255, 255), 15.87); // #e0e0df on #ffffff (@这张图)
+  assert.equal(apcaLc(58, 58, 58, 36, 36, 36), 0); // #3a3a3a on #242424 (invisible dark-on-dark)
+  assert.equal(apcaLc(42, 42, 50, 21, 21, 26), 0); // #2a2a32 on #15151a (Arena case-06)
+  assert.equal(apcaLc(241, 245, 249, 255, 255, 255), 0); // #f1f5f9 on #ffffff (below loClip 0.1 floor)
+  assert.equal(apcaLc(235, 235, 235, 255, 255, 255), 9.35); // #ebebeb on #ffffff (BoW < 10)
+  assert.equal(apcaLc(53, 149, 181, 8, 126, 164), -9.39); // #3595b5 on #087ea4 (WoB |Lc| < 10)
+  assert.ok(Math.abs(apcaLc(0, 0, 0, 255, 255, 255) - 106.04) < 0.05); // #000 on #fff
+  assert.ok(Math.abs(apcaLc(255, 255, 255, 0, 0, 0) - -107.88) < 0.05); // #fff on #000
+
+  // Real browser render: #e0e0df on #fff emits apcaLc ≈ +15.87 (0 Hard DRC in default geometry);
+  // #2a2a32 on #15151a and #f1f5f9 on #fff emit |apcaLc| < 10 (Hard DRC in default geometry);
+  // overlay-contrast emits median signed apcaLc.
+  const b = await band(`<div style="background:#ffffff;padding:12px">
+    <span id="subtle-caption" style="color:#e0e0df;font:12px Arial">@这张图</span>
+    <span id="white-washout" style="margin-left:12px;color:#f1f5f9;font:600 14px Arial">Invisible</span>
+  </div>
+  <div style="background:#15151a;padding:12px">
+    <button id="dark-collapse" style="background:#15151a;color:#2a2a32;border:0;font:600 13px Arial">Upgrade Plan</button>
+  </div>
+  <section style="background:linear-gradient(180deg,#ffffff 0%,#f5f7fa 100%);padding:12px">
+    <h1 id="overlay-washout" style="color:#f0f2f5;font:700 20px Arial">Overlay Ghost</h1>
+  </section>`);
+  const snap = buildMeasurementSnapshot([b]);
+  assert.equal(snap.schemaVersion, 1);
+
+  const subtle = snap.measurements.find((m) => m.category === "contrast-blend" && m.geometry.selector === "#subtle-caption");
+  assert.ok(subtle, "subtle caption measured");
+  assert.equal(subtle.metrics.kind, "text");
+  assert.equal(typeof subtle.metrics.apcaLc, "number");
+  assert.ok(subtle.metrics.apcaLc >= 14 && subtle.metrics.apcaLc <= 18, `expected ~15.87, got ${subtle.metrics.apcaLc}`);
+
+  const washout = snap.measurements.find((m) => m.category === "contrast-blend" && m.geometry.selector === "#white-washout");
+  assert.ok(washout, "white washout measured");
+  assert.equal(typeof washout.metrics.apcaLc, "number");
+  assert.ok(Math.abs(washout.metrics.apcaLc) < 10, `expected |Lc|<10, got ${washout.metrics.apcaLc}`);
+
+  const dark = snap.measurements.find(
+    (m) => m.category === "contrast-blend" && m.metrics.kind === "text" && m.geometry.selector === "#dark-collapse",
+  );
+  assert.ok(dark, "dark collapse measured");
+  assert.equal(dark.metrics.apcaLc, 0);
+
+  const overlay = snap.measurements.find((m) => m.category === "overlay-contrast" && m.geometry.selector === "#overlay-washout");
+  assert.ok(overlay, "overlay washout measured");
+  assert.equal(typeof overlay.metrics.apcaLc, "number");
+  assert.ok(Math.abs(overlay.metrics.apcaLc) < 10, `expected overlay |Lc|<10, got ${overlay.metrics.apcaLc}`);
+
+  // End-to-end default geometry calibration: #e0e0df/@这张图 stays quiet; white washout, dark collapse, overlay washout all block
+  const geom = calibrateSnapshot(snap);
+  const contrastSelectors = geom.drc.violations
+    .filter((v) => v.category === "contrast-blend" || v.category === "overlay-contrast")
+    .map((v) => v.geometry.selector)
+    .sort();
+  assert.deepEqual(contrastSelectors, ["#dark-collapse", "#overlay-washout", "#white-washout"]);
 });

@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { PROFILES } from "./calibrate.mjs";
 
 export async function sweepSite(originUrl, options) {
   const { sweepSite: run } = await import("./sweep.mjs");
@@ -27,7 +28,7 @@ function validateCommonOptions(options = {}) {
   const profile = options.profile ?? options.policy?.profile ?? "geometry";
   const budgetMs = options.budgetMs ?? options.timeoutMs ?? 20000;
   if (!["fast", "escalate", "full"].includes(mode)) throw Error("Invalid mode");
-  if (!["geometry", "a11y", "full"].includes(profile)) throw Error("Invalid profile");
+  if (!PROFILES.includes(profile)) throw Error("Invalid profile");
   if (!Number.isFinite(budgetMs) || budgetMs <= 0) throw Error("Invalid budget");
   return { mode, profile, budgetMs };
 }

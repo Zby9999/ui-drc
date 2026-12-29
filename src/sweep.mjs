@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { posix, relative, resolve, sep } from "node:path";
+import { PROFILES } from "./calibrate.mjs";
 
 const DANGEROUS_PATH_RE =
   /(?:^|\/)(logout|signout|sign-out|log-out|delete|remove|destroy|revoke|unsubscribe|deactivate)(?:\/|$)/i;
@@ -541,7 +542,7 @@ function redactErrorMessage(err) {
 export async function sweepSite(originUrl, options = {}) {
   const started = performance.now();
   const profile = options.profile ?? options.policy?.profile ?? "geometry";
-  if (!["geometry", "a11y", "full"].includes(profile)) throw Error("Invalid profile");
+  if (!PROFILES.includes(profile)) throw Error("Invalid profile");
   const maxPages = parsePositiveInt(options.maxPages, 20, "max-pages");
   const maxPerTemplate = parsePositiveInt(options.maxPerTemplate, 2, "max-per-template");
   const rawConcurrency = parsePositiveInt(options.concurrency, 6, "concurrency");

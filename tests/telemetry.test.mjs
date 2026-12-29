@@ -60,6 +60,7 @@ test("appendTelemetry writes privacy-safe compact JSONL and keeps .ui-drc gitign
     ts: 1700000000000,
     path: "/settings/profile",
     mode: "shadow",
+    profile: "geometry",
     outcome: "would_block",
     drcCategories: ["vertical-clipping", "horizontal-overflow"],
     dfmCategories: ["optical-centering"],
@@ -258,4 +259,42 @@ test("appendTelemetry appends telemetry.jsonl to pre-existing incomplete .ui-drc
   const ignoreText = readFileSync(join(repo, ".ui-drc", ".gitignore"), "utf8");
   assert.match(ignoreText, /^\*\.png$/m);
   assert.match(ignoreText, /^telemetry\.jsonl$/m);
+});
+
+test("appendTelemetry persists valid profile and computeStats / CLI stats --json aggregate byProfile fast", async (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "ui-drc-profile-stats-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+
+  const now = Date.now();
+  const rGeom = appendTelemetry(repo, { ts: now - 3000, url: "http://127.0.0.1:3000/a", mode: "shadow", profile: "geometry", outcome: "clean" });
+  const rA11y = appendTelemetry(repo, { ts: now - 2000, url: "http://127.0.0.1:3000/b", mode: "shadow", profile: "a11y", outcome: "would_block", drcCategories: ["contrast-blend"], wouldBlock: true });
+  const rFull = appendTelemetry(repo, { ts: now - 1000, url: "http://127.0.0.1:3000/c", mode: "enforce", profile: "full", outcome: "blocked", drcCategories: ["vertical-clipping"] });
+  const rInvalid = appendTelemetry(repo, { ts: now, url: "http://127.0.0.1:3000/d", mode: "shadow", profile: "bogus", outcome: "clean" });
+
+  assert.equal(rGeom.profile, "geometry");
+  assert.equal(rA11y.profile, "a11y");
+  assert.equal(rFull.profile, "full");
+  assert.equal(rInvalid.profile, "geometry");
+
+  // Legacy JSONL entry lacking `profile` must be tolerated without crashing
+  appendFileSync(
+    telemetryPath(repo),
+    JSON.stringify({ ts: now, path: "/legacy", mode: "shadow", outcome: "clean", drcCategories: [], dfmCategories: [], waivedCount: 0, durationMs: 50, wouldBlock: false }) + "\n",
+    "utf8",
+  );
+
+  const start = performance.now();
+  const stats = computeStats({ dir: repo, now });
+  const computeMs = performance.now() - start;
+  assert.ok(computeMs < 40, `computeStats took ${computeMs.toFixed(2)}ms`);
+  assert.deepEqual(stats.byProfile, { geometry: 2, a11y: 1, full: 1, unknown: 1 });
+
+  const jsonRes = await runCli(["stats", "--dir", repo, "--json"]);
+  const parsed = JSON.parse(jsonRes.stdout);
+  assert.deepEqual(parsed.byProfile, { geometry: 2, a11y: 1, full: 1, unknown: 1 });
+
+  const text = formatStatsText(stats);
+  assert.match(text, /geometry=2/);
+  assert.match(text, /a11y=1/);
+  assert.match(text, /full=1/);
 });

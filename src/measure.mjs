@@ -33,6 +33,25 @@ export const CAPTURE_FLOORS = Object.freeze({
 });
 const wHostFloor = 0.22;
 const linear = Array.from({ length: 256 }, (_, i) => (i <= 10 ? i / 3294.6 : ((i / 255 + 0.055) / 1.055) ** 2.4));
+const apcaPow = Float64Array.from({ length: 256 }, (_, i) => (i / 255) ** 2.4);
+const apcaRound = (x) => Math.round(x * 100) / 100 + 0;
+export function apcaLc(fgR, fgG, fgB, bgR, bgG, bgB) {
+  const c = (v) => apcaPow[min(255, max(0, Math.round(v)))];
+  let yTxt = 0.2126729 * c(fgR) + 0.7151522 * c(fgG) + 0.072175 * c(fgB);
+  let yBg = 0.2126729 * c(bgR) + 0.7151522 * c(bgG) + 0.072175 * c(bgB);
+  if (yTxt <= 0.022) yTxt += (0.022 - yTxt) ** 1.414;
+  if (yBg <= 0.022) yBg += (0.022 - yBg) ** 1.414;
+  if (abs(yBg - yTxt) < 0.0005) return 0;
+  let sapc, lc;
+  if (yBg > yTxt) {
+    sapc = (yBg ** 0.56 - yTxt ** 0.57) * 1.14;
+    lc = sapc < 0.1 ? 0 : (sapc - 0.027) * 100;
+  } else {
+    sapc = (yBg ** 0.65 - yTxt ** 0.62) * 1.14;
+    lc = sapc > -0.1 ? 0 : (sapc + 0.027) * 100;
+  }
+  return apcaRound(lc);
+}
 const lum = (a, i = 0) => 0.05 + 0.2126 * linear[a[i]] + 0.7152 * linear[a[i + 1]] + 0.0722 * linear[a[i + 2]];
 const ratio = (a, b) => max(a, b) / min(a, b);
 const diff = (a, b, i = 0, j = 0) => max(abs(a[i] - b[j]), abs(a[i + 1] - b[j + 1]), abs(a[i + 2] - b[j + 2]));
@@ -71,6 +90,8 @@ function pixels({ fullRaw: f, baseRaw: b, imgW, imgH, capW, capH }) {
       hy = new Float64Array(d - t);
     let peak = 0,
       contrast = 1,
+      peakApcaAbs = 0,
+      peakApca = 0,
       total = 0,
       x0 = r,
       x1 = l,
@@ -92,6 +113,12 @@ function pixels({ fullRaw: f, baseRaw: b, imgW, imgH, capW, capH }) {
         const light = lum(f, i),
           base = lum(b, i);
         contrast = max(contrast, ratio(light, base));
+        const lc = apcaLc(f[i], f[i + 1], f[i + 2], b[i], b[i + 1], b[i + 2]);
+        const absLc = abs(lc);
+        if (absLc > peakApcaAbs) {
+          peakApcaAbs = absLc;
+          peakApca = lc;
+        }
         const w = 0.65 * abs(light - base) + (0.35 * delta) / 255;
         const surface = dh >= 6 ? max(wHostFloor, 0.65 * abs(light - lum(host)) + (0.35 * dh) / 255) : 0;
         (bins[delta] ??= []).push(x, y, w, surface);
@@ -123,6 +150,7 @@ function pixels({ fullRaw: f, baseRaw: b, imgW, imgH, capW, capH }) {
       X: axis(hx, l, sx, total),
       Y: axis(hy, t, sy, total),
       contrast,
+      apcaLc: peakApca,
     };
   }
   return { scan, sample };
@@ -1042,6 +1070,7 @@ function textMeasurements(idx, band, emit) {
         for (const y of [t.y + 0.5, t.b - 0.5])
           background.push(idx.px.sample(t.x + (t.w * (i + 0.5)) / 9, y, band.fullRaw));
       const contrastRatio = median(background.map((b) => ratio(lum(fg), lum(b))));
+      const overlayApcaLc = apcaRound(median(background.map((b) => apcaLc(fg[0], fg[1], fg[2], b[0], b[1], b[2]))));
       const bgVarianceRgb = max(
         ...[0, 1, 2].map((k) => {
           const mean = background.reduce((s, b) => s + b[k], 0) / background.length;
@@ -1052,7 +1081,7 @@ function textMeasurements(idx, band, emit) {
         emit(
           "overlay-contrast",
           a,
-          { contrastRatio: round(contrastRatio), bgVarianceRgb: round(bgVarianceRgb) },
+          { contrastRatio: round(contrastRatio), apcaLc: overlayApcaLc, bgVarianceRgb: round(bgVarianceRgb) },
           { ...flags, isControlOrPill: control || a.radius[0] >= a.h / 2 },
           art,
           t,
@@ -1061,7 +1090,7 @@ function textMeasurements(idx, band, emit) {
       emit(
         "contrast-blend",
         a,
-        { kind: "text", contrastRatio: round(t.ink.contrast), fontSizePx: a.font },
+        { kind: "text", contrastRatio: round(t.ink.contrast), apcaLc: apcaRound(t.ink.apcaLc), fontSizePx: a.font },
         flags,
         null,
         t,

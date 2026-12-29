@@ -1,5 +1,6 @@
 import { overlapRatio } from "./geometry.mjs";
 export const PREVIEW_RULES = Object.freeze([]);
+export const PROFILES = Object.freeze(["geometry", "a11y", "full"]);
 export const DEFAULT_POLICY = Object.freeze({
   profile: "geometry",
   optical: Object.freeze({ ruler: "hybrid", wHostFloor: 0.22, loupeOuterTicks: false }),
@@ -7,7 +8,7 @@ export const DEFAULT_POLICY = Object.freeze({
     cardBorderMinContrast: 1.07,
     trackMinContrast: 1.07,
     textMinContrast: 1.85,
-    geometryTextMinContrast: 1.4,
+    invisibleTextMaxApcaLc: 10,
   }),
   dfm: Object.freeze({ maxReviewItems: 3, maxLoupeTokens: 300 }),
   guards: Object.freeze({
@@ -27,6 +28,80 @@ export const DEFAULT_POLICY = Object.freeze({
   previewRules: Object.freeze([]),
   includePreview: false,
 });
+
+function classifyContrast(row, p) {
+  const { category, metrics: m, flags: f } = row;
+  if (f.isDisabled || f.hasShadow || f.isAriaHidden) return;
+  const review = (label, value, score, unit = "px") => ({
+    observation: label + " " + value + unit + ".",
+    delta: value + unit,
+    score,
+  });
+  const block = (label, value, suggestedFix, unit = "px") => ({
+    summary: label + " " + value + unit + ".",
+    suggestedFix,
+  });
+  if (p.profile === "geometry") {
+    const isText = category === "overlay-contrast" || m.kind === "text";
+    if (!isText || !(p.drc.invisibleTextMaxApcaLc > 0)) return;
+    if (typeof m.apcaLc !== "number" || !Number.isFinite(m.apcaLc)) return;
+    if (Math.abs(m.apcaLc) < p.drc.invisibleTextMaxApcaLc && m.contrastRatio < p.drc.textMinContrast) {
+      return {
+        summary:
+          (category === "overlay-contrast"
+            ? "Overlay text is nearly invisible (APCA Lc "
+            : "Text is nearly invisible (APCA Lc ") +
+          m.apcaLc +
+          ", WCAG " +
+          m.contrastRatio +
+          ":1).",
+        suggestedFix: "Increase foreground contrast against the background.",
+      };
+    }
+    return;
+  }
+  if (category === "overlay-contrast") {
+    if (m.contrastRatio < p.drc.textMinContrast)
+      return block(
+        "Overlay text contrast measures",
+        m.contrastRatio,
+        "Increase foreground contrast against the background.",
+        ":1",
+      );
+    if (m.contrastRatio <= 2.5 && (f.isControlOrPill || f.isControlOrHeading))
+      return review("Overlay text contrast measures", m.contrastRatio, 3 / m.contrastRatio, ":1");
+    return;
+  }
+  const r = m.contrastRatio;
+  if (m.kind === "text") {
+    if (r < p.drc.textMinContrast)
+      return block(
+        "Text contrast measures",
+        r,
+        "Increase foreground contrast against the background.",
+        ":1",
+      );
+    if (f.isControlOrHeading && r <= 3) return review("Text contrast measures", r, 3 / r, ":1");
+  } else if (m.surfaceKind === "track") {
+    if (r < p.drc.trackMinContrast)
+      return block(
+        "Track contrast measures",
+        r,
+        "Increase contrast between the track and its surround.",
+        ":1",
+      );
+    if (r <= 1.1) return review("Track contrast measures", r, 1.1 / r, ":1");
+  } else if (m.surfaceKind === "card" && m.labelMaxContrastRatio >= 3) {
+    if (r < p.drc.cardBorderMinContrast)
+      return block(
+        "Card boundary contrast measures",
+        r,
+        "Increase border contrast against the surrounding surface.",
+        ":1",
+      );
+    if (r <= 1.1) return review("Card boundary contrast measures", r, 1.1 / r, ":1");
+  }
+}
 
 function classify(row, p, ctx = {}) {
   const { category, metrics: m, flags: f, geometry: geom } = row;
@@ -55,7 +130,8 @@ function classify(row, p, ctx = {}) {
     if (Math.abs(value) >= min) return review(label, value, Math.abs(value) / min);
   };
   const isContrastRule = category === "contrast-blend" || category === "overlay-contrast";
-  if (p.profile === "a11y" && !isContrastRule) return;
+  if (isContrastRule) return classifyContrast(row, p);
+  if (p.profile === "a11y") return;
   switch (category) {
     case "optical-centering": {
       const rulers = m.opticalRulers;
@@ -184,22 +260,6 @@ function classify(row, p, ctx = {}) {
         );
       return;
     }
-    case "overlay-contrast":
-      if (f.isDisabled || f.hasShadow || f.isAriaHidden) return;
-      if (m.contrastRatio < p.drc.geometryTextMinContrast)
-        return block(
-          "Overlay text contrast measures",
-          m.contrastRatio,
-          "Increase foreground contrast against the background.",
-          ":1",
-        );
-      if (p.profile === "geometry") return;
-      if (
-        m.contrastRatio <= 2.5 &&
-        (f.isControlOrPill || f.isControlOrHeading || m.contrastRatio < p.drc.textMinContrast)
-      )
-        return review("Overlay text contrast measures", m.contrastRatio, 3 / m.contrastRatio, ":1");
-      return;
     case "layout-overlap":
       if (m.kind === "avatar-glyph-encroachment") {
         if (m.glyphEncroachmentPx >= 1.5)
@@ -337,48 +397,6 @@ function classify(row, p, ctx = {}) {
         return review("Layer extends beyond the clip by", m.layerClipPx, m.layerClipPx / 3);
       return;
   }
-  if (category === "contrast-blend") {
-    const r = m.contrastRatio;
-    if (f.isDisabled || f.hasShadow || f.isAriaHidden) return;
-    if (p.profile === "geometry") {
-      if (m.kind === "text" && r < p.drc.geometryTextMinContrast)
-        return block(
-          "Text contrast measures",
-          r,
-          "Increase foreground contrast against the background.",
-          ":1",
-        );
-      return;
-    }
-    if (m.kind === "text") {
-      if (r < p.drc.textMinContrast)
-        return block(
-          "Text contrast measures",
-          r,
-          "Increase foreground contrast against the background.",
-          ":1",
-        );
-      if (f.isControlOrHeading && r <= 3) return review("Text contrast measures", r, 3 / r, ":1");
-    } else if (m.surfaceKind === "track") {
-      if (r < p.drc.trackMinContrast)
-        return block(
-          "Track contrast measures",
-          r,
-          "Increase contrast between the track and its surround.",
-          ":1",
-        );
-      if (r <= 1.1) return review("Track contrast measures", r, 1.1 / r, ":1");
-    } else if (m.surfaceKind === "card" && m.labelMaxContrastRatio >= 3) {
-      if (r < p.drc.cardBorderMinContrast)
-        return block(
-          "Card boundary contrast measures",
-          r,
-          "Increase border contrast against the surrounding surface.",
-          ":1",
-        );
-      if (r <= 1.1) return review("Card boundary contrast measures", r, 1.1 / r, ":1");
-    }
-  }
 }
 
 export function assembleReport(violations, reviews, waived) {
@@ -448,7 +466,7 @@ function mergePolicy(policy = {}) {
       merged[k] = policy[k] !== undefined ? policy[k] : v;
     }
   }
-  if (!["geometry", "a11y", "full"].includes(merged.profile)) throw Error("Invalid profile");
+  if (!PROFILES.includes(merged.profile)) throw Error("Invalid profile");
   return merged;
 }
 

@@ -141,11 +141,13 @@ async function gate({ host, event, shadow, p, cwd, file }) {
   const { url, skipReason } = await resolveUrl(root, edits, config, valid ? receipt.url : null);
   if (!url) return skip(skipReason);
   const outDir = join(runtimePaths().dir, "reports", randomUUID());
+  const profile = hook.profile ?? config.profile ?? config.policy?.profile ?? "geometry";
   const { inspectUrl } = await import("./index.mjs");
   const report = await inspectUrl(url, {
     cwd,
     hookScan: true,
     mode: "fast",
+    profile,
     useDaemon: hook.useDaemon !== false,
     viewport: hook.viewport,
     budgetMs: Math.min(4600, hook.maxWallMs ?? 4600) - (Date.now() - started),
@@ -163,6 +165,7 @@ async function gate({ host, event, shadow, p, cwd, file }) {
       ts: Date.now(),
       url: report.url,
       mode: isShadow ? "shadow" : "enforce",
+      profile,
       outcome: hasDrc
         ? isShadow
           ? "would_block"

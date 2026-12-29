@@ -3,7 +3,7 @@
 const help = `ui-drc inspect <url> | --url <url> | --cdp <endpoint>
   [--tab-url <glob>] [--allow-remote-cdp]
   [--viewport WxH] [--selector <css> | --full-page] [--mode fast|escalate|full]
-  [--profile geometry|a11y|full]
+  [--profile geometry|a11y|full]  (default: geometry = layout/geometry rules + APCA |Lc| < 10 invisible-text circuit breaker)
   [--config <path>] [--dump-snapshot <path>] [--no-crops] [--out-dir <dir>]
   [--no-daemon] [--json]
 ui-drc sweep [<originUrl>] [--urls <u1,u2,...> | --urls-file <file>]
@@ -36,7 +36,7 @@ Options:
   --concurrency <1..12>       Concurrent pages on one shared Chromium (default: 6)
   --viewports <WxH,...>       Comma-separated viewports (default: 1280x800)
   --viewport <WxH>            Single viewport shorthand (compat alias)
-  --profile geometry|a11y|full  Rule profile (default: geometry)
+  --profile geometry|a11y|full  Rule profile (default: geometry = layout/geometry rules + APCA |Lc| < 10 invisible-text circuit breaker)
   --include <glob>            Include route glob (repeatable or comma-separated)
   --exclude <glob>            Exclude route glob (repeatable or comma-separated)
   --storage-state <path>      Playwright storageState JSON for authenticated routes
@@ -145,7 +145,12 @@ async function main() {
     } catch (e) {
       if (v.config || e.code !== "ENOENT") throw e;
     }
-    const { sweepSite } = await import("../src/sweep.mjs");
+    const [{ sweepSite }, { PROFILES }] = await Promise.all([
+      import("../src/sweep.mjs"),
+      import("../src/calibrate.mjs"),
+    ]);
+    const profile = v.profile ?? config.profile;
+    if (profile !== undefined && !PROFILES.includes(profile)) throw Error("Invalid profile");
     return sweepSite(positionals[0], {
       urls: v.urls,
       urlsFile: v["urls-file"],
@@ -154,7 +159,7 @@ async function main() {
       concurrency: v.concurrency !== undefined ? Number(v.concurrency) : undefined,
       viewport: v.viewport,
       viewports: v.viewports,
-      profile: v.profile ?? config.profile,
+      profile,
       include: v.include,
       exclude: v.exclude,
       storageState: v["storage-state"],
@@ -196,6 +201,11 @@ async function main() {
   } catch (e) {
     if (v.config || e.code !== "ENOENT") throw e;
   }
+  const profile = v.profile ?? config.profile;
+  if (profile !== undefined) {
+    const { PROFILES } = await import("../src/calibrate.mjs");
+    if (!PROFILES.includes(profile)) throw Error("Invalid profile");
+  }
   if (v.cdp) {
     const { inspectCdp } = await import("../src/index.mjs");
     return inspectCdp(v.cdp, {
@@ -204,7 +214,7 @@ async function main() {
       allowRemoteCdp: v["allow-remote-cdp"],
       viewport: v.viewport,
       mode: v.mode,
-      profile: v.profile ?? config.profile,
+      profile,
       selector: v.selector,
       fullPage: v["full-page"],
       noCrops: v["no-crops"],
@@ -219,7 +229,7 @@ async function main() {
   return inspectUrl(v.url ?? positionals[0], {
     viewport: v.viewport,
     mode: v.mode,
-    profile: v.profile ?? config.profile,
+    profile,
     selector: v.selector,
     fullPage: v["full-page"],
     noCrops: v["no-crops"],

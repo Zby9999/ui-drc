@@ -45,6 +45,10 @@ async function server(t, cwd) {
       if(req.url==="/hang")return;
       if(req.url==="/redirect" || (req.url==="/switch" && req.headers["user-agent"].includes("Chrome")))res.writeHead(302,{Location:"/login"});
       else res.setHeader("Content-Type",req.url==="/api"?"application/json":"text/html");
+      if(req.url.split("?")[0]==="/subtle"){
+        res.end('<!doctype html><body style="margin:0;background:#fff;padding:16px"><span id="cap" style="color:#e0e0df;font:12px Arial">@caption</span></body>');
+        return;
+      }
       res.end('<!doctype html><button id="save" style="display:block;width:180px;height:64px;padding-top:25px">Save</button>'+
         (req.url.split("?")[0]==="/review"?"":'<div id="clip" style="height:12px;overflow:hidden;font:24px/32px sans-serif">Clipped text</div>'));
     }).listen(0,"127.0.0.1",function(){process.send(this.address().port)});
@@ -392,8 +396,48 @@ test("enforce mode hook records blocked telemetry with wouldBlock: false", async
   const [entry] = ledger.trimEnd().split("\n").map((l) => JSON.parse(l));
   assert.equal(entry.path, "/enforce");
   assert.equal(entry.mode, "enforce");
+  assert.equal(entry.profile, "geometry");
   assert.equal(entry.outcome, "blocked");
   assert.equal(entry.wouldBlock, false);
+});
+
+test("hooks forward top-level config.profile, hook.profile, and policy.profile to inspectUrl and telemetry", async (t) => {
+  const f = fixture("codex"),
+    baseUrl = await server(t, f.cwd);
+
+  // 1. Top-level config.profile: "a11y" catches #e0e0df on #fff (silent in geometry) and logs profile: "a11y"
+  f.edit(".ui-drc.json", JSON.stringify({ profile: "a11y", hook: { shadow: true } }));
+  await f.start();
+  f.edit("view.css", "a{opacity:1}");
+  skip(await f.stop(baseUrl + "/subtle"), "shadow_would_block");
+
+  // 2. hook.profile overrides top-level config.profile: "geometry" silences #e0e0df and logs profile: "geometry"
+  f.edit(".ui-drc.json", JSON.stringify({ profile: "full", hook: { profile: "geometry", shadow: true } }));
+  await f.run("turn-start", { turn_id: "two" });
+  f.edit("view.css", "a{opacity:0.9}");
+  skip(await f.stop(baseUrl + "/subtle", { turn_id: "two" }), "no_drc_violations");
+
+  // 3. Fallback to config.policy.profile: "full" catches #e0e0df and logs profile: "full"
+  f.edit(".ui-drc.json", JSON.stringify({ policy: { profile: "full" }, hook: { shadow: true } }));
+  await f.run("turn-start", { turn_id: "three" });
+  f.edit("view.css", "a{opacity:0.8}");
+  skip(await f.stop(baseUrl + "/subtle", { turn_id: "three" }), "shadow_would_block");
+
+  const entries = readFileSync(join(f.cwd, ".ui-drc", "telemetry.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.deepEqual(
+    entries.map((e) => [e.profile, e.outcome]),
+    [
+      ["a11y", "would_block"],
+      ["geometry", "clean"],
+      ["full", "would_block"],
+    ],
+  );
+
+  const stats = JSON.parse((await cli(f.cwd, ["stats", "--dir", f.cwd, "--json"])).stdout);
+  assert.deepEqual(stats.byProfile, { a11y: 1, full: 1, geometry: 1 });
 });
 function cliCheck(content) {
   execFileSync(process.execPath, ["--input-type=module", "--check"], { input: content });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_POLICY,
   PREVIEW_RULES,
+  PROFILES,
   calibrateSnapshot,
   diffCalibration,
   validateWaivers,
@@ -36,14 +37,20 @@ const card = (contrastRatio, labelMaxContrastRatio = 5) => [
   "contrast-blend",
   { kind: "surface", surfaceKind: "card", contrastRatio, labelMaxContrastRatio },
 ];
-const text = (contrastRatio) => ["contrast-blend", { kind: "text", contrastRatio }];
+const text = (contrastRatio, apcaLc) => [
+  "contrast-blend",
+  apcaLc === undefined ? { kind: "text", contrastRatio } : { kind: "text", contrastRatio, apcaLc },
+];
 const ids = (items) => items.map((i) => i.sourceMeasurementId);
-test("locked defaults separate geometry-first circuit breaker from opt-in a11y/full contrast audits", () => {
+test("locked defaults separate geometry-first APCA circuit breaker from opt-in a11y/full contrast audits", () => {
+  assert.deepEqual(PROFILES, ["geometry", "a11y", "full"]);
+  assert.ok(Object.isFrozen(PROFILES));
   assert.equal(DEFAULT_POLICY.profile, "geometry");
   assert.deepEqual(DEFAULT_POLICY.optical, { ruler: "hybrid", wHostFloor: 0.22, loupeOuterTicks: false });
   assert.equal(DEFAULT_POLICY.drc.cardBorderMinContrast, 1.07);
   assert.equal(DEFAULT_POLICY.drc.textMinContrast, 1.85);
-  assert.equal(DEFAULT_POLICY.drc.geometryTextMinContrast, 1.4);
+  assert.equal(DEFAULT_POLICY.drc.invisibleTextMaxApcaLc, 10);
+  assert.equal(DEFAULT_POLICY.drc.geometryTextMinContrast, undefined);
   assert.deepEqual(DEFAULT_POLICY.dfm, { maxReviewItems: 3, maxLoupeTokens: 300 });
   const input = snapshot(
     card(1.06),
@@ -51,39 +58,51 @@ test("locked defaults separate geometry-first circuit breaker from opt-in a11y/f
     card(1.1),
     card(1.11),
     card(1.01, 1.2),
-    text(1.84),
-    text(1.85),
-    text(1.32),
+    text(1.84, 32.1),
+    text(1.85, 34.0),
+    text(1.321, 15.87), // #e0e0df on #fff (@这张图): visibly legible -> silent in default geometry
+    text(1.279, 0), // #2a2a32 on #15151a (case-06): perceptually invisible -> Hard DRC in geometry
+    text(1.092, 0), // #f1f5f9 on #fff (white washout): perceptually invisible -> Hard DRC in geometry
+    text(1.19, 9.35), // #ebebeb on #fff (|Lc| < 10): Hard DRC in geometry
+    text(1.25), // legacy snapshot without apcaLc: MUST stay silent in geometry (no WCAG 1.40 fallback)
+    text(1.862, -8.98), // dark-mode subtle watermark passing a11y/full (>= 1.85): MUST stay silent in geometry (profile monotonicity)
   );
   const before = structuredClone(input);
-  // Default geometry profile: strips card/track/hierarchy contrast, keeps ONLY <1.40 theme-collapse circuit breaker.
+  // Default geometry profile: strips card/track/hierarchy/legible light-gray contrast, keeps ONLY APCA |Lc| < 10 breaker.
   const g = calibrateSnapshot(input);
   assert.equal(g.schemaVersion, 2);
-  assert.deepEqual(ids(g.drc.violations), ["b0:m7"]);
+  assert.deepEqual(ids(g.drc.violations), ["b0:m8", "b0:m9", "b0:m10"]);
+  assert.match(g.drc.violations[0].summary, /^Text is nearly invisible \(APCA Lc 0, WCAG 1\.279:1\)\.$/);
   assert.deepEqual(ids(g.dfm.needs_review), []);
   assert.deepEqual(input, before);
   assert.equal(JSON.stringify(g), JSON.stringify(calibrateSnapshot(JSON.parse(JSON.stringify(input)))));
 
-  // Full profile: keeps complete card/track/text contrast thresholds.
+  // Setting invisibleTextMaxApcaLc: 0 cleanly disables the contrast breaker in geometry.
+  const disabledBreaker = calibrateSnapshot(input, { profile: "geometry", drc: { invisibleTextMaxApcaLc: 0 } });
+  assert.deepEqual(ids(disabledBreaker.drc.violations), []);
+  assert.deepEqual(ids(disabledBreaker.dfm.needs_review), []);
+
+  // Full profile: keeps complete card/track/text WCAG contrast thresholds (including legacy rows without apcaLc).
   const r = calibrateSnapshot(input, { profile: "full" });
   assert.equal(r.schemaVersion, 2);
   assert.ok(r.hasViolations && r.hasReviewItems);
-  assert.deepEqual(ids(r.drc.violations), ["b0:m0", "b0:m5", "b0:m7"]);
+  assert.deepEqual(ids(r.drc.violations), ["b0:m0", "b0:m5", "b0:m7", "b0:m8", "b0:m9", "b0:m10", "b0:m11"]);
   assert.deepEqual(ids(r.dfm.needs_review), ["b0:m1", "b0:m2"]);
   assert.ok(r.drc.violations.every((x) => x.summary && x.suggestedFix));
 
   // A11y profile: enables full contrast rules while silencing geometry-only rules.
   const mixed = snapshot(
     card(1.06),
-    text(1.84),
-    ["contrast-blend", { kind: "text", contrastRatio: 2.7 }, { isControlOrHeading: true }],
-    ["overlay-contrast", { contrastRatio: 1.2 }, { isControlOrHeading: true }],
-    ["overlay-contrast", { contrastRatio: 2.2 }, { isControlOrPill: true }],
+    text(1.84, 32.1),
+    ["contrast-blend", { kind: "text", contrastRatio: 2.7, apcaLc: 42 }, { isControlOrHeading: true }],
+    ["overlay-contrast", { contrastRatio: 1.2, apcaLc: 0 }, { isControlOrHeading: true }],
+    ["overlay-contrast", { contrastRatio: 2.2, apcaLc: -38 }, { isControlOrPill: true }],
     ["layout-overlap", { kind: "flex-adjacent", overlapPx: 5 }],
     ["sibling-alignment", { siblingDriftPx: 9 }],
   );
   const geomMixed = calibrateSnapshot(mixed, { profile: "geometry" });
   assert.deepEqual(ids(geomMixed.drc.violations), ["b0:m3", "b0:m5"]);
+  assert.match(geomMixed.drc.violations[0].summary, /^Overlay text is nearly invisible \(APCA Lc 0, WCAG 1\.2:1\)\.$/);
   assert.deepEqual(ids(geomMixed.dfm.needs_review), ["b0:m6"]);
   const a11yMixed = calibrateSnapshot(mixed, { profile: "a11y" });
   assert.deepEqual(ids(a11yMixed.drc.violations), ["b0:m0", "b0:m1", "b0:m3"]);
@@ -352,10 +371,12 @@ test("overlay-contrast ignores near-3:1 glass pills, text-text catches 3px headi
   const dirty = calibrateSnapshot(
     snapshot(
       ["overlay-contrast", { contrastRatio: 1.71 }, { isControlOrHeading: true }],
+      ["overlay-contrast", { contrastRatio: 2.1 }, { isControlOrHeading: true }],
       ["layout-overlap", { kind: "text-text", overlapPx: 3, overlapXPx: 53.36, overlapYPx: 3, overlapYRatio: 0.188 }],
     ),
     { profile: "full" },
   );
+  assert.equal(dirty.drc.violations.length, 1);
   assert.equal(dirty.dfm.needs_review.length, 2);
 });
 test("vertical-clipping allows partially-visible aria-hidden text nodes while keeping fully offscreen aria-hidden slides suppressed", () => {

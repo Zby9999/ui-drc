@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { PROFILES } from "./calibrate.mjs";
 
 export const MAX_TELEMETRY_BYTES = 5 * 1024 * 1024;
 export const MAX_TELEMETRY_LINES = 5000;
@@ -93,6 +94,7 @@ export function appendTelemetry(repoDir, entry, options = {}) {
     ts: Number.isFinite(entry?.ts) ? Math.trunc(entry.ts) : Date.now(),
     path: sanitizeUrlPath(entry?.path ?? entry?.url),
     mode: entry?.mode === "shadow" ? "shadow" : "enforce",
+    profile: PROFILES.includes(entry?.profile) ? entry.profile : "geometry",
     outcome: typeof entry?.outcome === "string" && entry.outcome ? entry.outcome : "clean",
     drcCategories: Array.isArray(entry?.drcCategories)
       ? entry.drcCategories.filter((c) => typeof c === "string")
@@ -181,11 +183,14 @@ export function computeStats({ dir = process.cwd(), days, now = Date.now() } = {
   let waivedTotal = 0;
   const drcCounts = Object.create(null);
   const dfmCounts = Object.create(null);
+  const profileCounts = Object.create(null);
   const durations = [];
 
   for (const row of entries) {
     if (row.mode === "shadow") shadowScans++;
     else enforceScans++;
+    const prof = PROFILES.includes(row.profile) ? row.profile : "unknown";
+    profileCounts[prof] = (profileCounts[prof] ?? 0) + 1;
     if (row.wouldBlock === true) wouldBlock++;
     if (row.outcome === "blocked") blocked++;
     if (Array.isArray(row.drcCategories)) {
@@ -215,6 +220,7 @@ export function computeStats({ dir = process.cwd(), days, now = Date.now() } = {
   const wouldBlockRate = shadowScans > 0 ? Number((wouldBlock / shadowScans).toFixed(4)) : 0;
   const drcByRule = sortCounts(drcCounts);
   const dfmByRule = sortCounts(dfmCounts);
+  const byProfile = sortCounts(profileCounts);
   const latencyMs = {
     p50: percentile(durations, 0.5),
     p95: percentile(durations, 0.95),
@@ -271,6 +277,7 @@ export function computeStats({ dir = process.cwd(), days, now = Date.now() } = {
     waivedTotal,
     drcByRule,
     dfmByRule,
+    byProfile,
     latencyMs,
     readiness,
   };
@@ -288,6 +295,10 @@ export function formatStatsText(stats) {
     `  Hook latency (ms):    p50=${stats.latencyMs.p50}ms  p95=${stats.latencyMs.p95}ms`,
     `  Readiness:            ${stats.readiness.status} — ${stats.readiness.reason}`,
   ];
+  const profileEntries = Object.entries(stats.byProfile ?? {});
+  if (profileEntries.length) {
+    lines.push(`  By profile:           ${profileEntries.map(([k, v]) => `${k}=${v}`).join(", ")}`);
+  }
   const drcEntries = Object.entries(stats.drcByRule);
   if (drcEntries.length) {
     lines.push("  DRC hits by rule:");
