@@ -4,6 +4,7 @@ import { chromium } from "playwright";
 import sharp from "sharp";
 import { collectDomInPage, debugComparePaintOrderVsHitTest } from "../src/dom.mjs";
 import { extractBandMeasurements, buildMeasurementSnapshot } from "../src/measure.mjs";
+import { calibrateSnapshot } from "../src/calibrate.mjs";
 
 let browser, page;
 before(async () => {
@@ -306,4 +307,123 @@ test("a rotated or translated normal-flow group shares its layer with adjacent t
   assert.notEqual(one.scId, two.scId);
   assert.equal(one.floatingLayerId, two.floatingLayerId);
   assert.notEqual(pinned.floatingLayerId, two.floatingLayerId);
+});
+test("optical centering ignores left-aligned nav/list rows and transparent links while catching real off-center controls", async () => {
+  const plus = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>';
+  const cleanBand = await band(`<style>
+    nav a { display:block; width:220px; height:24px; padding:2px 8px; color:#111; text-decoration:none; font:14px/20px Arial; }
+    .nav-row { display:flex; align-items:center; gap:8px; width:210px; height:36px; padding:8px 10px; background:#f5f5f5; border-radius:8px; }
+    .left-btn { display:flex; align-items:center; justify-content:flex-start; gap:8px; width:220px; height:36px; padding:0 12px; background:#eef; border:0; }
+    .pill { display:inline-flex; align-items:center; justify-content:center; height:24px; padding:0 10px; border-radius:999px; background:#eee; font:13px/24px Arial; }
+    .cta { display:inline-flex; align-items:center; justify-content:center; gap:8px; height:40px; padding:0 16px; border:0; border-radius:8px; background:#111; color:#fff; font:14px Arial; }
+  </style>
+  <nav><a href="#">Typography</a><a href="#">Overview</a><div class="nav-row">${plus}<span>Revenue Ops</span></div></nav>
+  <ul style="list-style:none"><li style="display:flex;align-items:center;gap:6px;width:240px;height:24px">${plus}<span>List item with gyp</span></li></ul>
+  <button class="left-btn">${plus}<span>Left aligned button</span></button>
+  <span class="pill">In progress</span>
+  <button class="cta">${plus}<span>Invite member</span></button>`);
+  const cleanReport = calibrateSnapshot(buildMeasurementSnapshot([cleanBand]));
+  assert.deepEqual(
+    cleanReport.dfm.needs_review.filter((r) => r.category === "optical-centering"),
+    [],
+  );
+
+  const dirtyBand = await band(`<style>
+    .v-bad { display:inline-flex; align-items:center; justify-content:center; width:140px; height:38px; padding:11px 18px 3px 18px; border:0; border-radius:8px; background:#111; color:#fff; font:14px Arial; }
+    .h-bad { display:inline-flex; align-items:center; justify-content:center; gap:8px; width:240px; height:40px; padding:10px 10px 10px 24px; border:0; border-radius:6px; background:#fff; border:1px solid #ccc; font:14px Arial; }
+  </style>
+  <button class="v-bad">Save Changes</button>
+  <button class="h-bad">${plus}<span>Search pages</span><kbd>⌘K</kbd></button>`);
+  const dirtyReport = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand]));
+  const opt = dirtyReport.dfm.needs_review.filter((r) => r.category === "optical-centering");
+  assert.equal(opt.length, 2, JSON.stringify(opt));
+});
+test("concentric radius ignores circular/pill controls, corner close buttons and decoupled insets while catching tight nested panels", async () => {
+  const cleanBand = await band(`<div style="position:relative;width:320px;height:140px;border-radius:16px;background:#fff;padding:12px">
+    <button aria-label="Close modal" style="position:absolute;top:12px;right:12px;width:32px;height:32px;border-radius:8px;border:0;background:#eee">X</button>
+    <button aria-label="Round close" style="position:absolute;bottom:12px;right:12px;width:32px;height:32px;border-radius:9999px;border:0;background:#eee">X</button>
+    <div style="width:200px;height:60px;border-radius:10px;background:#eef">Card</div>
+  </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([cleanBand])).dfm.needs_review.filter(
+      (r) => r.category === "concentric-radius",
+    ),
+    [],
+  );
+
+  const dirtyBand = await band(`<div style="display:inline-flex;padding:4px;border-radius:14px;background:#eee">
+    <button style="width:90px;height:32px;border:0;border-radius:14px;background:#fff">Board</button>
+    <button style="width:90px;height:32px;border:0;border-radius:10px;background:transparent">List</button>
+  </div>`);
+  const dirtyCr = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand])).dfm.needs_review.filter(
+    (r) => r.category === "concentric-radius",
+  );
+  assert.equal(dirtyCr.length, 1);
+  assert.equal(dirtyCr[0].measurements.concentricRadiusDeltaPx, 4);
+});
+test("icon alignment suppresses shape-skewed funnel/chart icons while catching true vertical icon offsets", async () => {
+  const funnel =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>';
+  const chart =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>';
+  const cleanBand = await band(`<style>
+    .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:36px; padding:0 12px; border:1px solid #ddd; border-radius:8px; background:#fff; font:500 13px Arial; }
+  </style>
+  <button class="btn">${funnel}Filter</button>
+  <button class="btn">${chart}Metrics</button>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([cleanBand])).dfm.needs_review.filter(
+      (r) => r.category === "icon-alignment",
+    ),
+    [],
+  );
+
+  const dirtyBand = await band(`<button style="display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 12px;border:1px solid #ddd;border-radius:8px;background:#fff;font:500 13px Arial">
+    <svg style="transform:translateY(3.5px)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/></svg>Export CSV
+  </button>`);
+  const dirtyIa = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand])).dfm.needs_review.filter(
+    (r) => r.category === "icon-alignment",
+  );
+  assert.equal(dirtyIa.length, 1);
+});
+test("elevation shadow against viewport root is ignored while tight card container clipping is caught", async () => {
+  const cleanBand = await band(`<style>html,body{overflow:hidden;width:400px;height:300px}</style>
+    <div style="width:372px;height:220px;margin:40px 14px;background:#fff;border-radius:16px;box-shadow:0 24px 64px -12px rgba(15,23,42,0.28)">Modal</div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([cleanBand])).dfm.needs_review.filter(
+      (r) => r.category === "layer-clipping",
+    ),
+    [],
+  );
+
+  const dirtyBand = await band(`<div style="overflow:hidden;width:300px;height:120px;margin:20px">
+    <div style="width:280px;height:120px;background:#fff;border-radius:12px;box-shadow:0 12px 28px 0 rgba(15,23,42,0.14)">Card</div>
+  </div>`);
+  const dirtyLc = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand])).dfm.needs_review.filter(
+    (r) => r.category === "layer-clipping",
+  );
+  assert.equal(dirtyLc.length, 1);
+});
+test("in-flow text colliding with a relative z-indexed sibling inside a wider scroll container is flagged while clipped text is not", async () => {
+  const dirtyBand = await band(`<main style="width:360px;height:140px;overflow:auto">
+    <div style="display:flex;align-items:center;gap:12px;width:300px;position:relative;z-index:1">
+      <div style="width:120px;white-space:nowrap;overflow:visible">Very-long-unbroken-filename-that-collides-into-the-button-and-past-viewport</div>
+      <button style="position:relative;z-index:2;flex-shrink:0;padding:6px 12px">Delete</button>
+    </div>
+  </main>`);
+  const dirtyReport = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand]));
+  assert.equal(
+    dirtyReport.drc.violations.filter((v) => v.category === "layout-overlap").length,
+    1,
+    JSON.stringify(dirtyReport.drc.violations),
+  );
+
+  const cleanBand = await band(`<main style="width:360px;height:140px;overflow:auto">
+    <div style="display:flex;align-items:center;gap:12px;width:300px;position:relative;z-index:1">
+      <div style="width:120px;white-space:nowrap;overflow:hidden">Very-long-unbroken-filename-clipped-safely-before-reaching-the-button</div>
+      <button style="position:relative;z-index:2;flex-shrink:0;padding:6px 12px">Delete</button>
+    </div>
+  </main>`);
+  const cleanReport = calibrateSnapshot(buildMeasurementSnapshot([cleanBand]));
+  assert.equal(cleanReport.drc.violations.filter((v) => v.category === "layout-overlap").length, 0);
 });

@@ -1,6 +1,7 @@
 import {
   rect,
   union,
+  intersection,
   right,
   bottom,
   overlapRatio,
@@ -244,6 +245,8 @@ function optics(a, index, emit) {
       li = parts.length === 1 ? parts[0].ink : scan(label);
     if (ii && li) {
       const iconOffsetPx = round(ii.Y.center - li.Y.trim);
+      const m3OffsetPx = round(ii.Y.trim - li.Y.trim);
+      const iconShapeSkewPx = round(ii.Y.center - ii.Y.trim);
       if (abs(iconOffsetPx) >= CAPTURE_FLOORS.iconMinAbsOffsetPx)
         emit(
           "icon-alignment",
@@ -254,12 +257,16 @@ function optics(a, index, emit) {
             labelHeightPx: li.b - li.y,
             m1OffsetPx: round((ii.y + ii.b - li.y - li.b) / 2),
             m2OffsetPx: round(ii.Y.center - li.Y.center),
-            m3OffsetPx: round(ii.Y.trim - li.Y.trim),
+            m3OffsetPx,
           },
-          { hasOverlapWithLabel: overlapX(iconBox, label) > 0 },
+          {
+            hasOverlapWithLabel: overlapX(iconBox, label) > 0,
+            isShapeSkewDominated: abs(iconShapeSkewPx) >= 0.6 && abs(m3OffsetPx) < 1.8,
+          },
         );
     }
   }
+  if (!(a.ctrl || pill) || !(a.bg || a.border.some(Boolean) || a.shadow)) return;
   const ink =
     !iconBox && parts.length === 1 ? parts[0].ink : scan(union([label, iconBox].filter(Boolean)), wrapper, host);
   if (!ink) return;
@@ -284,6 +291,23 @@ function optics(a, index, emit) {
     topPx = ink.y - a.y,
     bottomPx = a.b - ink.b;
   const siblings = index.parent(a) ? index.kids(index.parent(a)) : [];
+  const isFlex = a.display === "flex" || a.display === "inline-flex";
+  const isGrid = a.display === "grid" || a.display === "inline-grid";
+  const isCol = isFlex && /^column/.test(a.flexDir || "");
+  const isHorizontallyCentered = isFlex
+    ? isCol
+      ? a.alignItems === "center"
+      : a.justify === "center"
+    : isGrid
+      ? a.justifyItems === "center" || a.justify === "center"
+      : a.align === "center";
+  const isVerticallyCentered = isFlex
+    ? isCol
+      ? a.justify === "center"
+      : a.alignItems === "center"
+    : isGrid
+      ? a.alignItems === "center"
+      : a.h <= 64;
   emit(
     "optical-centering",
     a,
@@ -305,9 +329,15 @@ function optics(a, index, emit) {
       isCJK: /[一-鿿ぁ-ヿ가-힣]/.test(a.textSample),
       hasDescender: /[gjpqy]/.test(a.textSample),
       isSingleGlyphIconOnly: !!ic && !label,
-      isCenteredLayout: a.justify === "center" || a.align === "center",
+      isCenteredLayout: isHorizontallyCentered,
+      isHorizontallyCentered,
+      isVerticallyCentered,
       isSplitButtonHalf: siblings.some((c) => c !== a && c.ctrl && abs(c.h - a.h) < 2 && abs(overlapX(c, a)) < 2),
-      isLeftSquareAnchoredRow: rightPx > leftPx * 2 && abs(topPx - leftPx) < 4 && abs(bottomPx - leftPx) < 4,
+      isLeftSquareAnchoredRow:
+        rightPx > leftPx * 2 &&
+        leftPx <= 24 &&
+        abs(topPx - leftPx) < 8 &&
+        (abs(bottomPx - leftPx) < 8 || abs(padTopPx - padBottomPx) <= 2),
       hasInlineShortcutChild: index.kids(a).some((c) => c.tag === "kbd" || /[⌘⌥]/.test(c.textSample)),
     },
   );
@@ -348,7 +378,7 @@ export function extractBandMeasurements(band, index = band.bandIndex ?? 0) {
   }
   for (const a of idx.nodes) {
     optics(a, idx, emit);
-    craft(a, idx, emit);
+    craft(a, idx, emit, band);
     surfaces(a, idx, emit, band);
   }
   collisions(idx, emit);
@@ -400,6 +430,7 @@ function collisions(idx, emit) {
         .clips.some(
           (c) => (c.clip && (c.x > t.x || c.r < right(t))) || (c.clipY && (c.y > t.y || c.b < bottom(t))),
         );
+    const inter = intersection(u, v);
     emit(
       "layout-overlap",
       a,
@@ -413,7 +444,7 @@ function collisions(idx, emit) {
       },
       {
         involvesControlAncestor: [a, b].some((n) => idx.get(n).chain.some((c) => c.ctrl)),
-        involvesClippedText: clipped(a, u) || clipped(b, v),
+        involvesClippedText: !inter || clipped(a, inter) || clipped(b, inter),
         ...flags,
       },
       idx.parent(a),
@@ -470,7 +501,7 @@ function collisions(idx, emit) {
 const edges = ["top", "right", "bottom", "left"];
 const gaps = (a, p) => [a.y - p.y, p.r - a.r, p.b - a.b, a.x - p.x].map((g, i) => g - p.border[i]);
 const field = (a) => a.ctrl || /^(input|select|textarea)$/.test(a.tag);
-function craft(a, idx, emit) {
+function craft(a, idx, emit, band) {
   const p = idx.parent(a),
     kids = idx.kids(a),
     info = idx.get(a);
@@ -525,9 +556,11 @@ function craft(a, idx, emit) {
       [2, 1],
       [2, 3],
     ];
+    const matched = corners
+      .map(([v, h], i) => ({ i, v, h }))
+      .filter(({ i, v, h }) => p.radius[i] && min(g[v], g[h]) >= 0 && abs(g[v] - g[h]) <= 2 && g[v] <= 48);
     const seen = new Set();
-    for (const [i, [v, h]] of corners.entries()) {
-      if (!p.radius[i] || min(g[v], g[h]) < 0 || abs(g[v] - g[h]) > 2 || g[v] > 48) continue;
+    for (const { i, v, h } of matched) {
       const insetPx = (g[v] + g[h]) / 2,
         outerRadiusPx = min(p.radius[i], p.w / 2, p.h / 2),
         innerRadiusPx = min(a.radius[i], a.w / 2, a.h / 2);
@@ -545,7 +578,11 @@ function craft(a, idx, emit) {
           expectedInnerRadiusPx,
           concentricRadiusDeltaPx: round(innerRadiusPx - expectedInnerRadiusPx),
         },
-        { insetExceedsCouplingLimit: insetPx > 24, isFullPillOrCircleInner: innerRadiusPx >= min(a.w, a.h) / 2 },
+        {
+          insetExceedsCouplingLimit: insetPx > 24 || outerRadiusPx <= 2 || insetPx >= outerRadiusPx * 0.7,
+          isFullPillOrCircleInner: innerRadiusPx >= min(a.w, a.h) / 2 - 1 || max(...a.radius) >= 999,
+          isSingleCornerFloating: matched.length < 2 && a.out,
+        },
         p,
       );
     }
@@ -599,6 +636,8 @@ function craft(a, idx, emit) {
     const layerClipPx = max(...losses);
     if (layerClipPx < 0.5) continue;
     const side = losses.indexOf(layerClipPx);
+    const isViewportRootClip =
+      /^(html|body)$/.test(c.tag) || (c.w >= band.capW - 2 && c.h >= band.capH - 2);
     emit(
       "layer-clipping",
       a,
@@ -608,7 +647,7 @@ function craft(a, idx, emit) {
         layerClipPx,
         spreadAndBlurPx: spread[side],
       },
-      { decorativeCroppedHero: hero(c, idx) },
+      { decorativeCroppedHero: hero(c, idx), isViewportRootClip },
       c,
     );
   }

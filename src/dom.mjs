@@ -198,7 +198,7 @@ export function collectDomInPage(opts = {}) {
       pinned ||
       isBackdropScrimCandidate ||
       /^(menu|dialog|alertdialog|listbox|tooltip)$/.test(role) ||
-      (positioned && z > 0) ||
+      (out && z > 0) ||
       (out && bgAlpha >= 0.5 && s.boxShadow !== "none");
     const createsSC =
       !par ||
@@ -264,7 +264,10 @@ export function collectDomInPage(opts = {}) {
       font: parseFloat(s.fontSize) || 14,
       lineHeight: parseFloat(s.lineHeight) || (parseFloat(s.fontSize) || 14) * 1.2,
       flex: /flex|grid/.test(s.display),
+      flexDir: s.flexDirection,
       justify: s.justifyContent,
+      alignItems: s.alignItems,
+      justifyItems: s.justifyItems,
       align: s.textAlign,
       color: s.webkitTextFillColor || s.color,
       colorHex: rgbHex(s.color),

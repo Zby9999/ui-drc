@@ -49,17 +49,37 @@ function classify({ category, metrics: m, flags: f }, p) {
       const key =
         p.optical.ruler === "hybrid" ? (rulers.controlKind === "single-icon" ? "m2" : "m3") : p.optical.ruler;
       const r = rulers[key];
-      const y = r.vDeltaPx ?? r.vOffsetPx;
+      const rawY = r.vDeltaPx ?? r.vOffsetPx;
+      const y = f.isVerticallyCentered === false ? 0 : rawY;
+      const padHAsym = Math.abs((m.padLeftPx ?? 0) - (m.padRightPx ?? 0)) >= 4;
+      const padVAsym = Math.abs((m.padTopPx ?? 0) - (m.padBottomPx ?? 0)) >= 2;
       const anchored =
+        f.isHorizontallyCentered === false ||
         (g.suppressLeftSquareAnchor && f.isLeftSquareAnchoredRow) ||
         (g.suppressSplitButtonHorizontal && f.isSplitButtonHalf) ||
-        f.hasInlineShortcutChild;
+        (f.hasInlineShortcutChild && !padHAsym);
       const x = anchored ? 0 : (r.hDeltaPx ?? r.hOffsetPx);
+      const xMin =
+        p.optical.ruler === "hybrid" && rulers.controlKind === "icon-text" && !padHAsym ? 6 : 3.5;
+      const yMin =
+        p.optical.ruler === "hybrid" &&
+        rulers.controlKind === "text-only" &&
+        f.hasDescender &&
+        y > 0 &&
+        !padVAsym
+          ? 4.8
+          : p.optical.ruler === "hybrid" &&
+              rulers.controlKind === "single-icon" &&
+              rulers.m1?.vDeltaPx != null &&
+              Math.abs(rulers.m1.vDeltaPx) <= 1
+            ? 4.5
+            : 3.5;
       return Math.abs(x) > Math.abs(y)
-        ? offset("Horizontal ink margin difference measures", x)
-        : offset("Vertical ink margin difference measures", y);
+        ? offset("Horizontal ink margin difference measures", x, xMin)
+        : offset("Vertical ink margin difference measures", y, yMin);
     }
     case "icon-alignment":
+      if (p.optical.ruler === "hybrid" && f.isShapeSkewDominated) return;
       return offset(
         "Icon and label center offset measures",
         p.optical.ruler === "hybrid" ? m.iconOffsetPx : m[p.optical.ruler + "OffsetPx"],
@@ -68,7 +88,15 @@ function classify({ category, metrics: m, flags: f }, p) {
     case "corner-inset":
       return offset("Paired inset difference measures", m.cornerInsetDeltaPx);
     case "concentric-radius":
-      if (f.insetExceedsCouplingLimit || f.isFullPillOrCircleInner || m.insetPx < 2 || m.insetPx > 24) return;
+      if (
+        f.insetExceedsCouplingLimit ||
+        f.isFullPillOrCircleInner ||
+        f.isSingleCornerFloating ||
+        m.insetPx < 2 ||
+        m.insetPx > 24 ||
+        (m.outerRadiusPx != null && (m.outerRadiusPx <= 2 || m.insetPx >= m.outerRadiusPx * 0.7))
+      )
+        return;
       return offset("Inner radius differs from the concentric radius by", m.concentricRadiusDeltaPx);
     case "sibling-alignment":
       return offset("Center offset from the sibling median measures", m.siblingDriftPx);
@@ -171,6 +199,7 @@ function classify({ category, metrics: m, flags: f }, p) {
           m.layerClipPx,
           "Move the popover outside the clipping ancestor.",
         );
+      if (m.kind === "elevation-shadow" && f.isViewportRootClip) return;
       if (m.layerClipPx >= 1)
         return review("Layer extends beyond the clip by", m.layerClipPx, m.layerClipPx / 3);
       return;

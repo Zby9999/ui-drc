@@ -211,3 +211,77 @@ test("flush rail seam remains visible when the band edge repeats the corner samp
   const seam = ["surface-seam", { seamRgbDelta: 221, gutterRgbDiff: 221, railUniformityDiff: 0 }];
   assert.equal(calibrateSnapshot(snapshot(seam)).hasViolations, true);
 });
+test("optical centering respects axis intent, descender typography, thin-stroke icon-text and asymmetric kbd padding", () => {
+  const makeOpt = (controlKind, m1, m3, pad, flags = {}) => [
+    "optical-centering",
+    {
+      opticalRulers: {
+        controlKind,
+        m1: { vDeltaPx: m1[0], hDeltaPx: m1[1] },
+        m2: { vOffsetPx: m3[0], hOffsetPx: m3[1] },
+        m3: { vDeltaPx: m3[0], hDeltaPx: m3[1] },
+      },
+      padTopPx: pad[0],
+      padRightPx: pad[1],
+      padBottomPx: pad[2],
+      padLeftPx: pad[3],
+    },
+    flags,
+  ];
+  assert.equal(
+    calibrateSnapshot(
+      snapshot(
+        makeOpt("text-only", [1, -180], [1, -180], [2, 8, 2, 8], { isHorizontallyCentered: false }),
+        makeOpt("text-only", [60, 0], [60, 0], [0, 0, 0, 0], { isVerticallyCentered: false }),
+        makeOpt("text-only", [3, 0], [4.0, 0], [0, 10, 0, 10], { hasDescender: true, isHorizontallyCentered: true, isVerticallyCentered: true }),
+        makeOpt("icon-text", [1, 2.2], [2, 4.5], [0, 16, 0, 16], { isHorizontallyCentered: true, isVerticallyCentered: true }),
+      ),
+    ).hasReviewItems,
+    false,
+  );
+  const dirty = calibrateSnapshot(
+    snapshot(
+      makeOpt("painted-icon-tile", [2, 8.5], [1.2, 9.0], [10, 10, 10, 22], { isHorizontallyCentered: true, isVerticallyCentered: true, hasInlineShortcutChild: true }),
+      makeOpt("text-only", [6.5, 0], [5.4, 0], [15, 16, 8, 16], { hasDescender: true, isHorizontallyCentered: true, isVerticallyCentered: true }),
+    ),
+  );
+  assert.equal(dirty.dfm.needs_review.length, 2);
+});
+test("concentric radius filters decoupled insets and floating single-corner controls", () => {
+  assert.equal(
+    calibrateSnapshot(
+      snapshot(
+        ["concentric-radius", { outerRadiusPx: 14, innerRadiusPx: 10, insetPx: 12, concentricRadiusDeltaPx: 8 }],
+        ["concentric-radius", { outerRadiusPx: 12, innerRadiusPx: 10, insetPx: 12, concentricRadiusDeltaPx: 10 }],
+        ["concentric-radius", { outerRadiusPx: 16, innerRadiusPx: 8, insetPx: 8, concentricRadiusDeltaPx: 4 }, { isSingleCornerFloating: true }],
+      ),
+    ).hasReviewItems,
+    false,
+  );
+  assert.equal(
+    calibrateSnapshot(
+      snapshot(["concentric-radius", { outerRadiusPx: 14, innerRadiusPx: 14, insetPx: 4, concentricRadiusDeltaPx: 4 }]),
+    ).dfm.needs_review.length,
+    1,
+  );
+});
+test("icon alignment shape-skew guard and layer clipping viewport-root shadow guard", () => {
+  assert.equal(
+    calibrateSnapshot(
+      snapshot(
+        ["icon-alignment", { iconOffsetPx: -2.16, m3OffsetPx: -0.96 }, { isShapeSkewDominated: true }],
+        ["layer-clipping", { kind: "elevation-shadow", layerClipPx: 28 }, { isViewportRootClip: true }],
+      ),
+    ).hasReviewItems,
+    false,
+  );
+  assert.equal(
+    calibrateSnapshot(
+      snapshot(
+        ["icon-alignment", { iconOffsetPx: 3.56, m3OffsetPx: 2.44 }, { isShapeSkewDominated: false }],
+        ["layer-clipping", { kind: "elevation-shadow", layerClipPx: 40 }, { isViewportRootClip: false }],
+      ),
+    ).dfm.needs_review.length,
+    2,
+  );
+});
