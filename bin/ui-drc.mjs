@@ -3,7 +3,8 @@ import { parseArgs } from "node:util";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const help = `ui-drc inspect <url> | --url <url>
+const help = `ui-drc inspect <url> | --url <url> | --cdp <endpoint>
+  [--tab-url <glob>] [--allow-remote-cdp]
   [--viewport WxH] [--selector <css> | --full-page] [--mode fast|escalate|full]
   [--profile geometry|a11y|full]
   [--config <path>] [--dump-snapshot <path>] [--no-crops] [--out-dir <dir>]
@@ -48,6 +49,9 @@ async function main() {
     allowPositionals: true,
     options: {
       url: str,
+      cdp: str,
+      "tab-url": str,
+      "allow-remote-cdp": flag,
       viewport: str,
       selector: str,
       mode: str,
@@ -66,6 +70,24 @@ async function main() {
     config = JSON.parse(readFileSync(v.config ?? ".ui-drc.json", "utf8"));
   } catch (e) {
     if (v.config || e.code !== "ENOENT") throw e;
+  }
+  if (v.cdp) {
+    const { inspectCdp } = await import("../src/index.mjs");
+    return inspectCdp(v.cdp, {
+      url: v.url ?? positionals[0],
+      tabUrl: v["tab-url"],
+      allowRemoteCdp: v["allow-remote-cdp"],
+      viewport: v.viewport,
+      mode: v.mode,
+      profile: v.profile ?? config.profile,
+      selector: v.selector,
+      fullPage: v["full-page"],
+      noCrops: v["no-crops"],
+      dumpSnapshotPath: v["dump-snapshot"],
+      outDir: resolve(v["out-dir"] ?? ".ui-drc"),
+      policy: config.policy,
+      waivers: config.waivers,
+    });
   }
   if (v["no-daemon"]) (await import("node:v8")).setFlagsFromString("--optimize-for-size");
   const { inspectUrl } = await import("../src/index.mjs");

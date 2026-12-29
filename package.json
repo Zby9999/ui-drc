@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "description": "Rendered-UI Design Rule Check: zero-token pixel caliper & 2x local microscope for coding agents.",
   "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
   "bin": {
     "ui-drc": "./bin/ui-drc.mjs"
   },

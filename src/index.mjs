@@ -1,20 +1,270 @@
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-export async function inspectUrl(url, options = {}) {
-  const started = performance.now();
-  new URL(url);
-  let { viewport = "1280x800", mode = "fast", budgetMs = options.timeoutMs ?? 20000 } = options;
-  const profile = options.profile ?? options.policy?.profile ?? "geometry";
+function parseViewport(viewport) {
+  if (viewport === undefined) return undefined;
   if (typeof viewport === "string") {
     const [, w, h] = /^(\d+)x(\d+)$/i.exec(viewport) ?? [];
     viewport = { width: Number(w), height: Number(h) };
   }
-  if (![viewport.width, viewport.height].every((n) => Number.isSafeInteger(n) && n > 0))
+  if (![viewport?.width, viewport?.height].every((n) => Number.isSafeInteger(n) && n > 0))
     throw Error("Invalid viewport");
+  return viewport;
+}
+
+function validateCommonOptions(options = {}) {
+  const mode = options.mode ?? "fast";
+  const profile = options.profile ?? options.policy?.profile ?? "geometry";
+  const budgetMs = options.budgetMs ?? options.timeoutMs ?? 20000;
   if (!["fast", "escalate", "full"].includes(mode)) throw Error("Invalid mode");
   if (!["geometry", "a11y", "full"].includes(profile)) throw Error("Invalid profile");
   if (!Number.isFinite(budgetMs) || budgetMs <= 0) throw Error("Invalid budget");
+  return { mode, profile, budgetMs };
+}
+
+function validateCdpEndpoint(endpoint, allowRemoteCdp = false) {
+  let parsed;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw Error("Invalid CDP endpoint URL");
+  }
+  if (!["http:", "https:", "ws:", "wss:"].includes(parsed.protocol))
+    throw Error(`Unsupported CDP endpoint protocol: ${parsed.protocol}`);
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  if (!isLoopback && !allowRemoteCdp) {
+    throw Error(
+      `Refusing non-loopback CDP endpoint "${parsed.origin}" (only 127.0.0.1, localhost, and [::1] are allowed by default; pass --allow-remote-cdp to override)`,
+    );
+  }
+  return parsed;
+}
+
+function globToRegExp(glob) {
+  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  return new RegExp("^" + escaped + "$");
+}
+
+async function formatTabList(pages) {
+  const rows = await Promise.all(
+    pages.map(async (p) => {
+      const title = await p.title().catch(() => "");
+      let origin = "";
+      try {
+        origin = new URL(p.url()).origin;
+      } catch {
+        origin = "(unknown origin)";
+      }
+      return `  - "${title || "(untitled)"}" (${origin})`;
+    }),
+  );
+  return rows.join("\n");
+}
+
+async function selectCdpPage(browser, tabUrl) {
+  const candidates = browser
+    .contexts()
+    .flatMap((ctx) => ctx.pages())
+    .filter((p) => {
+      if (p.isClosed()) return false;
+      const u = p.url();
+      return /^https?:\/\//i.test(u) && !/^devtools:|^chrome-extension:|^chrome:/i.test(u);
+    });
+  if (!candidates.length) throw Error("No open http(s):// tabs found on CDP endpoint");
+  if (tabUrl) {
+    const matcher = globToRegExp(tabUrl);
+    const matched = candidates.filter((p) => matcher.test(p.url()));
+    if (matched.length === 1) return matched[0];
+    if (!matched.length)
+      throw Error(`No open tab matched --tab-url "${tabUrl}". Open tabs:\n${await formatTabList(candidates)}`);
+    throw Error(
+      `Multiple tabs matched --tab-url "${tabUrl}". Narrow the glob:\n${await formatTabList(matched)}`,
+    );
+  }
+  if (candidates.length === 1) return candidates[0];
+  const vis = await Promise.all(
+    candidates.map(async (p) => ({
+      page: p,
+      visible: await p.evaluate(() => document.visibilityState === "visible").catch(() => false),
+    })),
+  );
+  const visible = vis.filter((v) => v.visible).map((v) => v.page);
+  if (visible.length === 1) return visible[0];
+  throw Error(
+    `Multiple open tabs found on CDP endpoint. Pass --tab-url <glob> to select one:\n${await formatTabList(candidates)}`,
+  );
+}
+
+async function detachCdpBrowser(browser) {
+  // Playwright's CDP Browser does not expose disconnect(); close() on connectOverCDP tears down
+  // only the WebSocket transport without closing the remote browser process or any open tabs.
+  if (typeof browser?.disconnect === "function") await browser.disconnect();
+  else if (typeof browser?.close === "function") await browser.close();
+}
+
+export async function inspectCdp(endpoint, options = {}) {
+  const started = performance.now();
+  validateCdpEndpoint(endpoint, Boolean(options.allowRemoteCdp));
+  const { mode, profile, budgetMs } = validateCommonOptions(options);
+  if (options.url) new URL(options.url);
+  const deadline = Date.now() + budgetMs;
+  const remaining = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw Error("Inspection deadline exceeded");
+    return ms;
+  };
+  const preload = Promise.all([import("./capture.mjs"), import("./calibrate.mjs"), import("./crops.mjs")]);
+  const { chromium } = await import("playwright");
+  const connectStart = performance.now();
+  const browser = await chromium.connectOverCDP(endpoint, { timeout: remaining() });
+  await preload;
+  try {
+    const page = await selectCdpPage(browser, options.tabUrl);
+    const connectMs = performance.now() - connectStart;
+    let navMs = 0;
+    if (options.url) {
+      const nav = performance.now();
+      await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: remaining() });
+      navMs = performance.now() - nav;
+    }
+    const response = await auditPage(page, {
+      ...options,
+      url: options.url ?? page.url(),
+      mode,
+      profile,
+      deadline,
+      attached: !options.url,
+      navMs,
+    });
+    response.metrics.connectMs = connectMs;
+    response.metrics.durationMs = performance.now() - started;
+    try {
+      const { recordInspection } = await import("./hook-state.mjs");
+      const safeUrl = (() => {
+        try {
+          const u = new URL(response.url);
+          return u.origin + u.pathname;
+        } catch {
+          return response.url;
+        }
+      })();
+      recordInspection({ ...response, url: safeUrl }, options.cwd ?? process.cwd());
+    } catch {
+      // An unavailable state directory must not invalidate a completed measurement.
+    }
+    return response;
+  } finally {
+    await detachCdpBrowser(browser).catch(() => {});
+  }
+}
+
+export async function auditPage(page, options = {}) {
+  if (!page || typeof page.evaluate !== "function" || typeof page.screenshot !== "function")
+    throw TypeError("auditPage requires a Playwright Page instance");
+  const start = performance.now();
+  const { mode, profile, budgetMs } = validateCommonOptions(options);
+  const viewportOpt = parseViewport(options.viewport);
+  const deadline = options.deadline ?? Date.now() + budgetMs;
+  const controller = options.signal ? null : new AbortController();
+  const signal = options.signal ?? controller.signal;
+  const remaining = () => {
+    signal.throwIfAborted();
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw Error("Inspection deadline exceeded");
+    return ms;
+  };
+  const timer = controller
+    ? setTimeout(() => controller.abort(Error("Inspection deadline exceeded")), remaining())
+    : null;
+  try {
+    const [{ captureAttachedPage }, { calibrateSnapshot, validateWaivers }, { createCropStore }] =
+      await Promise.all([import("./capture.mjs"), import("./calibrate.mjs"), import("./crops.mjs")]);
+    const { policy, waivers } = options;
+    validateWaivers(waivers ?? []);
+    remaining();
+    const url = options.url ?? page.url();
+    const { snapshot, bands, timings, viewport } = await captureAttachedPage(
+      page,
+      {
+        ...options,
+        url,
+        viewport: viewportOpt,
+        mode,
+        profile,
+        deadline,
+        attached: options.attached !== false,
+      },
+      remaining,
+    );
+    if (options.onCaptured) await options.onCaptured({ page, snapshot, bands, timings, viewport });
+    remaining();
+    const dumpPath = options.dumpSnapshotPath ?? options.dumpSnapshot;
+    if (dumpPath) await writeFile(resolve(dumpPath), JSON.stringify(snapshot));
+    const effectivePolicy = profile ? { ...(policy ?? {}), profile } : policy;
+    let report = calibrateSnapshot(snapshot, effectivePolicy, waivers);
+    const cropOpts = {
+      outDir: options.outDir && resolve(options.outDir),
+      noCrops: options.noCrops,
+      maxLoupeTokens: policy?.dfm?.maxLoupeTokens,
+      loupeOuterTicks: policy?.optical?.loupeOuterTicks,
+    };
+    let store = await createCropStore(bands, report, mode === "fast" ? cropOpts : { ...cropOpts, noCrops: true });
+    if (mode === "fast") for (const band of bands) delete band.fullPng;
+    let cropMs = store.cropMs;
+    const usage = { apiCalls: 0, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 };
+    if (mode !== "fast") {
+      const { runEscalation, applyEscalation } = await import("./escalate.mjs");
+      remaining();
+      const patch = await runEscalation(report, store, {
+        ...options,
+        url,
+        viewport,
+        mode,
+        profile,
+        deadline,
+        primaryBand: bands[0],
+        signal,
+      });
+      Object.assign(usage, patch.usage);
+      report = applyEscalation(report, patch);
+      store = await createCropStore(bands, report, cropOpts);
+      cropMs += store.cropMs;
+    }
+    remaining();
+    for (const item of report.drc.violations) {
+      const path = store.getDrcCrop(item.id)?.cropPath;
+      if (path) item.cropPath = path;
+    }
+    const { pngBuffer, ...strip } = store.loupeStrip ?? {};
+    const launchMs = options.launchMs ?? 0;
+    const navMs = options.navMs ?? 0;
+    return {
+      ...report,
+      url,
+      viewport,
+      dfm: { ...report.dfm, loupeStrip: pngBuffer ? strip : null },
+      metrics: {
+        peakRssMB: process.resourceUsage().maxRSS / 1024,
+        ...timings,
+        navMs,
+        launchMs,
+        cropMs,
+        ...usage,
+        durationMs: performance.now() - start + launchMs + navMs,
+      },
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function inspectUrl(url, options = {}) {
+  const started = performance.now();
+  new URL(url);
+  const viewport = parseViewport(options.viewport ?? "1280x800");
+  const { mode, profile, budgetMs } = validateCommonOptions(options);
+  const dumpPath = options.dumpSnapshotPath ?? options.dumpSnapshot;
   const request = {
     ...options,
     url,
@@ -23,7 +273,7 @@ export async function inspectUrl(url, options = {}) {
     profile,
     deadline: Date.now() + budgetMs,
     outDir: options.outDir && resolve(options.outDir),
-    dumpSnapshot: options.dumpSnapshot && resolve(options.dumpSnapshot),
+    dumpSnapshot: dumpPath && resolve(dumpPath),
   };
   let response;
   if (options.useDaemon !== false && !options.noDaemon && !options.judge && !options.fetcher) {
@@ -49,10 +299,12 @@ export function childEnv() {
     ),
   );
 }
+
 export async function launchBrowser(timeout = 30000) {
   const { chromium } = await import("playwright");
   return chromium.launch({ env: childEnv(), timeout });
 }
+
 export async function inspectLocal(request) {
   const start = performance.now();
   const browser = await launchBrowser(Math.max(1, request.deadline - Date.now()));
@@ -62,10 +314,10 @@ export async function inspectLocal(request) {
     await browser.close();
   }
 }
+
 export async function inspectWithBrowser(browser, request, controller, launchMs = 0) {
-  const { url, viewport, mode, policy, waivers, dumpSnapshot, deadline } = request;
+  const { url, viewport, deadline } = request;
   const { signal } = controller;
-  const start = performance.now();
   const remaining = () => {
     signal.throwIfAborted();
     const ms = deadline - Date.now();
@@ -80,12 +332,8 @@ export async function inspectWithBrowser(browser, request, controller, launchMs 
   };
   signal.addEventListener("abort", close, { once: true });
   try {
-    const [{ capturePage }, { calibrateSnapshot, validateWaivers }, { createCropStore }] = await Promise.all([
-      import("./capture.mjs"),
-      import("./calibrate.mjs"),
-      import("./crops.mjs"),
-    ]);
-    validateWaivers(waivers ?? []);
+    const { validateWaivers } = await import("./calibrate.mjs");
+    validateWaivers(request.waivers ?? []);
     remaining();
     context = await browser.newContext({
       viewport,
@@ -117,54 +365,20 @@ export async function inspectWithBrowser(browser, request, controller, launchMs 
     const nav = performance.now();
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: remaining() });
     const navMs = performance.now() - nav;
-    const { snapshot, bands, timings } = await capturePage(page, request, remaining);
-    if (request.hookScan && new URL(page.url()).pathname !== new URL(url).pathname)
-      throw Error("Unexpected hook navigation");
-    await close();
-    remaining();
-    if (dumpSnapshot) await writeFile(dumpSnapshot, JSON.stringify(snapshot));
-    const effectivePolicy = request.profile ? { ...(policy ?? {}), profile: request.profile } : policy;
-    let report = calibrateSnapshot(snapshot, effectivePolicy, waivers);
-    const opts = {
-      outDir: request.outDir,
-      noCrops: request.noCrops,
-      maxLoupeTokens: policy?.dfm?.maxLoupeTokens,
-      loupeOuterTicks: policy?.optical?.loupeOuterTicks,
-    };
-    let store = await createCropStore(bands, report, mode === "fast" ? opts : { ...opts, noCrops: true });
-    if (mode === "fast") for (const band of bands) delete band.fullPng;
-    let cropMs = store.cropMs;
-    const usage = { apiCalls: 0, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 };
-    if (mode !== "fast") {
-      const { runEscalation, applyEscalation } = await import("./escalate.mjs");
-      remaining();
-      const patch = await runEscalation(report, store, { ...request, primaryBand: bands[0], signal });
-      Object.assign(usage, patch.usage);
-      report = applyEscalation(report, patch);
-      store = await createCropStore(bands, report, opts);
-      cropMs += store.cropMs;
-    }
-    remaining();
-    for (const item of report.drc.violations) {
-      const path = store.getDrcCrop(item.id)?.cropPath;
-      if (path) item.cropPath = path;
-    }
-    const { pngBuffer, ...strip } = store.loupeStrip ?? {};
-    return {
-      ...report,
+    return await auditPage(page, {
+      ...request,
       url,
       viewport,
-      dfm: { ...report.dfm, loupeStrip: pngBuffer ? strip : null },
-      metrics: {
-        peakRssMB: process.resourceUsage().maxRSS / 1024,
-        ...timings,
-        navMs,
-        launchMs,
-        cropMs,
-        ...usage,
-        durationMs: performance.now() - start + launchMs,
+      attached: false,
+      signal,
+      launchMs,
+      navMs,
+      onCaptured: async ({ page: capturedPage }) => {
+        if (request.hookScan && new URL(capturedPage.url()).pathname !== new URL(url).pathname)
+          throw Error("Unexpected hook navigation");
+        await close();
       },
-    };
+    });
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", close);

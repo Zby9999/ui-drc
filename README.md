@@ -18,20 +18,42 @@ Run from your application directory with its preview already running. Replace th
 ui-drc inspect http://127.0.0.1:3000/settings --viewport 1280x800
 ui-drc inspect http://127.0.0.1:3000/settings --selector "#save"
 ui-drc inspect http://127.0.0.1:3000/settings --viewport 390x844 --full-page
+ui-drc inspect http://127.0.0.1:3000/settings --profile a11y
+ui-drc inspect --cdp http://127.0.0.1:9222 --tab-url "*127.0.0.1:3000*" --selector ".prop-panel"
 ```
 
-Each invocation prints one JSON report. Use one viewport per invocation. The worker starts on demand, reuses Chromium with a fresh context per scan and stops after 60 seconds idle. Manage it with `ui-drc daemon start`, `status` or `stop`.
+Each invocation prints one JSON report. Use one viewport per invocation. For URL scans, the worker starts on demand, reuses Chromium with a fresh context per scan and stops after 60 seconds idle. Manage it with `ui-drc daemon start`, `status` or `stop`. For `--cdp`, the CLI connects directly over loopback CDP without starting the UDS daemon, inspects the open tab in place without navigating or closing it, and disconnects cleanly.
 
 | Inspect option | Effect |
 | --- | --- |
 | `--url <url>` | Supply the URL as a flag instead of a positional argument. |
+| `--cdp <endpoint>` | Attach non-destructively to a live Chromium tab over loopback CDP (`127.0.0.1`, `localhost`, `[::1]`). |
+| `--tab-url <glob>` | Select an open `http(s)://` tab matching `<glob>` when multiple tabs are open in `--cdp` mode. |
+| `--allow-remote-cdp` | Explicitly opt in to a non-loopback `--cdp` endpoint (rejected by default). |
 | `--viewport WxH` | Set the viewport in CSS pixels. Default is 1280x800. |
 | `--selector <css>` or `--full-page` | Focus on one component or inspect the scrollable document. |
+| `--profile geometry\|a11y\|full` | Select rule profile: default `geometry` circuit breaker, opt-in `a11y` contrast audit, or `full` combined audit. |
 | `--out-dir <dir>`, `--no-crops` | Write PNG evidence to a directory (default `.ui-drc`) or keep it in memory. |
 | `--config <path>` | Read policy and scoped waivers from another file. Default is `.ui-drc.json`. |
 | `--dump-snapshot <path>` | Save raw measurements for offline replay. |
 | `--no-daemon`, `--json` | Launch a dedicated browser or explicitly select the default JSON output. |
 | `--mode fast\|escalate\|full` | Run local measurements, request System-2 review of pending items, or request a whole-view audit. |
+
+### Playwright SDK (`auditPage`)
+
+Embed `ui-drc` directly inside existing Playwright E2E tests or authenticated flows without re-navigating or mutating page JS state:
+
+```js
+import { auditPage } from "ui-drc";
+
+const report = await auditPage(page, {
+  profile: "geometry", // "geometry" | "a11y" | "full"
+  selector: ".prop-panel",
+  noCrops: true,
+});
+```
+
+`auditPage(page, opts)` accepts `profile`, `selector`, `fullPage`, `policy`, `waivers`, `outDir`, `noCrops`, `dumpSnapshotPath`, and `budgetMs`, returning the same `schemaVersion: 2` JSON report with zero API tokens in default `fast` mode.
 
 Both optional model modes use `OPENAI_API_KEY` and can transmit visual evidence externally. Escalation sends review crops and measurements only when DFM items exist. Full mode sends a page image and findings. Check `metrics` for actual usage.
 

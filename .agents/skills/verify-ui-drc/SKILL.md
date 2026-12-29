@@ -44,7 +44,21 @@ Verify:
 - `daemon status` reports `running: true` and `openContexts: 0` immediately after requests finish.
 - `daemon stop` returns `{"stopping":true}` and leaves zero `uds-daemon` or orphan Chromium processes (`ps aux | grep '[u]ds-daemon'`).
 
-### 3. Multi-Host Hook Schema & Fail-Open Runtime
+### 3. Loopback `--cdp` Live-Tab Attach & `auditPage(page)` SDK
+
+Launch an isolated headless Chromium with `--remote-debugging-port=0` and a fresh `--user-data-dir`, open an interactive client-only state on a local `:0` fixture, and verify both CLI and SDK paths:
+
+```sh
+node bin/ui-drc.mjs inspect --cdp "http://127.0.0.1:<cdp-port>" --no-crops
+node bin/ui-drc.mjs inspect --cdp "http://127.0.0.1:<cdp-port>" --tab-url "*/workspace*" --selector "#live-popover" --profile full --no-crops
+```
+
+Verify:
+- `schemaVersion === 2`, `metrics.apiCalls === 0`, default `--profile geometry` vs `--profile a11y|full` routing matches calibration rules, and `auditPage(page, opts)` (`import { auditPage } from "ui-drc"`) produces identical findings without navigating or closing the tab.
+- Attached inspection stays `<= 400ms` full-viewport (`<= 250ms` with `--selector`), leaves zero leftover `<style>` tags, restores scroll position, and does not spawn the UDS daemon.
+- Non-loopback `--cdp` endpoints (e.g. `http://192.168.1.25:9222`, `http://0.0.0.0:9222`) exit `1` by default without connecting or echoing credentials.
+
+### 4. Multi-Host Hook Schema & Fail-Open Runtime
 
 ```sh
 node bin/ui-drc.mjs init-hook --target all --dry-run
@@ -54,7 +68,7 @@ Verify JSON/TS templates render cleanly for `agy`, `claude`, `codex`, and `pi` w
 - Real DRC page emits camelCase `{"decision":"continue","reason":"..."}` (`<= 1,600` chars) and exits `0`.
 - DFM-only page emits empty stdout, writes v2 `last-inspect.json` (`drcViolationCount: 0, dfmReviewCount >= 1`), and exits `0` (with `UI_DRC_DEBUG=1` logging `no_drc_violations` on stderr).
 
-### 4. Off-Happy-Path Probes (Pick Relevant Adjacents)
+### 5. Off-Happy-Path Probes (Pick Relevant Adjacents)
 
 - Unknown flag: `node bin/ui-drc.mjs inspect <url> --unknown-flag` -> exit `1` naming the unknown option.
 - Bad viewport: `node bin/ui-drc.mjs inspect <url> --viewport abc` -> exit `1` (`Invalid viewport`).
