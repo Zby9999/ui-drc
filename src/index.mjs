@@ -1,6 +1,16 @@
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+export async function sweepSite(originUrl, options) {
+  const { sweepSite: run } = await import("./sweep.mjs");
+  return run(originUrl, options);
+}
+
+export async function writeSweepHtmlReport(summary, outDir) {
+  const { writeSweepHtmlReport: run } = await import("./report-html.mjs");
+  return run(summary, outDir);
+}
+
 function parseViewport(viewport) {
   if (viewport === undefined) return undefined;
   if (typeof viewport === "string") {

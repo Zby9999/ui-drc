@@ -20,6 +20,9 @@ ui-drc inspect http://127.0.0.1:3000/settings --selector "#save"
 ui-drc inspect http://127.0.0.1:3000/settings --viewport 390x844 --full-page
 ui-drc inspect http://127.0.0.1:3000/settings --profile a11y
 ui-drc inspect --cdp http://127.0.0.1:9222 --tab-url "*127.0.0.1:3000*" --selector ".prop-panel"
+ui-drc sweep http://127.0.0.1:3000 --max-pages 24 --concurrency 6 --viewport 1280x800 --html .ui-drc/sweep
+ui-drc sweep https://staging.example.com --storage-state ./auth.json --viewports 1280x800,375x812 --html .ui-drc/sweep
+ui-drc sweep --urls-file routes.txt --concurrency 6 --json
 ```
 
 Each invocation prints one JSON report. Use one viewport per invocation. For URL scans, the worker starts on demand, reuses Chromium with a fresh context per scan and stops after 60 seconds idle. Manage it with `ui-drc daemon start`, `status` or `stop`. For `--cdp`, the CLI connects directly over loopback CDP without starting the UDS daemon, inspects the open tab in place without navigating or closing it, and disconnects cleanly.
@@ -54,6 +57,28 @@ const report = await auditPage(page, {
 ```
 
 `auditPage(page, opts)` accepts `profile`, `selector`, `fullPage`, `policy`, `waivers`, `outDir`, `noCrops`, `dumpSnapshotPath`, and `budgetMs`, returning the same `schemaVersion: 2` JSON report with zero API tokens in default `fast` mode.
+
+### Whole-site concurrent sweep (`ui-drc sweep`)
+
+Scan an entire site in seconds with **zero LLM tokens** using one shared Chromium process and isolated `BrowserContext` workers:
+
+```sh
+ui-drc sweep http://127.0.0.1:3000 --max-pages 24 --concurrency 6 --viewport 1280x800 --html .ui-drc/sweep
+ui-drc sweep https://staging.example.com --storage-state ./auth.json --viewports 1280x800,375x812 --html .ui-drc/sweep
+ui-drc sweep --urls-file routes.txt --concurrency 6 --json
+```
+
+| Sweep option | Effect |
+| --- | --- |
+| `<originUrl>` | Automatic read-only same-origin discovery (`/sitemap.xml` with 500ms timeout + shallow `<a href>` BFS; never clicks `<button>` elements and skips `logout`/`signout`/`delete`/`remove`/binary downloads). |
+| `--urls <u1,u2,...>`, `--urls-file <file>` | Scan an explicit list of URLs or paths without crawling. |
+| `--max-pages <N>`, `--max-per-template <N>` | Cap total pages (default `20`) and collapse dynamic templates like `/blog/:slug` or `/products/:id` to at most `N` samples (default `2`). |
+| `--concurrency <1..12>` | Parallel `BrowserContext` workers sharing one Chromium process (default `6`). |
+| `--viewports <WxH,...>`, `--viewport <WxH>` | One or more viewports per route (default `1280x800`). |
+| `--include <glob>`, `--exclude <glob>` | Filter routes by glob (repeatable or comma-separated). |
+| `--storage-state <path>` | Load Playwright `storageState` JSON for authenticated routes (`chmod 600` recommended; cookies, tokens, and URL query/hash are never written to reports or logs). |
+| `--html <dir>` | Write a self-contained, zero-CDN side-by-side HTML inspector (`index.html`, `data.json`, `shots/`, `crops/`) usable offline via `file://` or static hosting. |
+| `--save-all-shots`, `--out-dir <dir>`, `--no-crops` | By default, Triage-by-Exception persists PNG screenshots and 2× crops only for flagged (DRC/DFM) screens; pass `--save-all-shots` to keep clean screen PNGs too. |
 
 Both optional model modes use `OPENAI_API_KEY` and can transmit visual evidence externally. Escalation sends review crops and measurements only when DFM items exist. Full mode sends a page image and findings. Check `metrics` for actual usage.
 

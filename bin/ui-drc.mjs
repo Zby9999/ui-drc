@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-import { parseArgs } from "node:util";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 
 const help = `ui-drc inspect <url> | --url <url> | --cdp <endpoint>
   [--tab-url <glob>] [--allow-remote-cdp]
@@ -9,11 +6,45 @@ const help = `ui-drc inspect <url> | --url <url> | --cdp <endpoint>
   [--profile geometry|a11y|full]
   [--config <path>] [--dump-snapshot <path>] [--no-crops] [--out-dir <dir>]
   [--no-daemon] [--json]
+ui-drc sweep [<originUrl>] [--urls <u1,u2,...> | --urls-file <file>]
+  [--max-pages <N>] [--max-per-template <N>] [--concurrency <1..12>]
+  [--viewports <WxH,...> | --viewport <WxH>] [--profile geometry|a11y|full]
+  [--include <glob>] [--exclude <glob>] [--storage-state <path>]
+  [--html <dir>] [--out-dir <dir>] [--save-all-shots] [--no-crops]
+  [--full-page] [--config <path>] [--budget-ms <ms>] [--json]
 ui-drc daemon start|stop|status
 ui-drc init-hook [--target agy|codex|claude|pi|all] [--dir <dir>] [--dry-run] [--remove]
 ui-drc hook --host agy|codex|claude|generic --event turn-start|stop`;
 
+const sweepHelp = `ui-drc sweep [<originUrl>] [options]
+  Zero-token concurrent whole-site visual QA scanner with built-in HTML inspector.
+
+Options:
+  --urls <u1,u2,...>          Comma-separated URLs or paths to scan explicitly
+  --urls-file <file>          Newline-separated file of URLs or paths to scan
+  --max-pages <N>             Maximum pages to scan (default: 20)
+  --max-per-template <N>      Maximum pages per collapsed route template (default: 2)
+  --concurrency <1..12>       Concurrent pages on one shared Chromium (default: 6)
+  --viewports <WxH,...>       Comma-separated viewports (default: 1280x800)
+  --viewport <WxH>            Single viewport shorthand (compat alias)
+  --profile geometry|a11y|full  Rule profile (default: geometry)
+  --include <glob>            Include route glob (repeatable or comma-separated)
+  --exclude <glob>            Exclude route glob (repeatable or comma-separated)
+  --storage-state <path>      Playwright storageState JSON for authenticated routes
+  --html <dir>                Write self-contained HTML inspector + data.json + shots/crops
+  --out-dir <dir>             Write flagged screen shots/crops without HTML report
+  --save-all-shots            Also save full viewport PNGs for clean screens
+  --no-crops                  Skip writing crop/screenshot PNGs to disk
+  --full-page                 Inspect full scrollable document height
+  --config <path>             Path to .ui-drc.json policy/waivers config
+  --budget-ms <ms>            Per-screen inspection budget in ms (default: 15000)
+  --json                      Emit JSON summary to stdout (default)`;
+
 const [command, ...args] = process.argv.slice(2);
+if (command === "sweep" && (args.includes("--help") || args.includes("-h"))) {
+  console.log(sweepHelp);
+  process.exit(0);
+}
 if (!command || command === "--help" || (command !== "hook" && args.includes("--help")) || command === "-h") {
   console.log(help);
   process.exit(0);
@@ -21,6 +52,11 @@ if (!command || command === "--help" || (command !== "hook" && args.includes("--
 const str = { type: "string" },
   flag = { type: "boolean" };
 async function main() {
+  const [{ parseArgs }, { readFileSync }, { resolve }] = await Promise.all([
+    import("node:util"),
+    import("node:fs"),
+    import("node:path"),
+  ]);
   if (command === "hook") {
     const { values } = parseArgs({ args, options: { host: str, event: str } });
     let input = "";
@@ -43,6 +79,62 @@ async function main() {
   }
   if (command === "daemon" && ["start", "stop", "status"].includes(args[0]))
     return (await import("../src/daemon-client.mjs")).daemonRequest(args[0]);
+  if (command === "sweep") {
+    const multiStr = { type: "string", multiple: true };
+    const { values: v, positionals } = parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        urls: str,
+        "urls-file": str,
+        "max-pages": str,
+        "max-per-template": str,
+        concurrency: str,
+        viewport: str,
+        viewports: str,
+        profile: str,
+        include: multiStr,
+        exclude: multiStr,
+        "storage-state": str,
+        html: str,
+        "out-dir": str,
+        "save-all-shots": flag,
+        "no-crops": flag,
+        "full-page": flag,
+        config: str,
+        "budget-ms": str,
+        json: flag,
+      },
+    });
+    let config = {};
+    try {
+      config = JSON.parse(readFileSync(v.config ?? ".ui-drc.json", "utf8"));
+    } catch (e) {
+      if (v.config || e.code !== "ENOENT") throw e;
+    }
+    const { sweepSite } = await import("../src/sweep.mjs");
+    return sweepSite(positionals[0], {
+      urls: v.urls,
+      urlsFile: v["urls-file"],
+      maxPages: v["max-pages"] !== undefined ? Number(v["max-pages"]) : undefined,
+      maxPerTemplate: v["max-per-template"] !== undefined ? Number(v["max-per-template"]) : undefined,
+      concurrency: v.concurrency !== undefined ? Number(v.concurrency) : undefined,
+      viewport: v.viewport,
+      viewports: v.viewports,
+      profile: v.profile ?? config.profile,
+      include: v.include,
+      exclude: v.exclude,
+      storageState: v["storage-state"],
+      htmlDir: v.html ? resolve(v.html) : undefined,
+      outDir: v["out-dir"] ? resolve(v["out-dir"]) : undefined,
+      saveAllShots: v["save-all-shots"],
+      noCrops: v["no-crops"],
+      fullPage: v["full-page"],
+      budgetMs: v["budget-ms"] !== undefined ? Number(v["budget-ms"]) : undefined,
+      policy: config.policy,
+      waivers: config.waivers,
+    });
+  }
   if (command !== "inspect") throw Error(help);
   const { values: v, positionals } = parseArgs({
     args,

@@ -58,7 +58,25 @@ Verify:
 - Attached inspection stays `<= 400ms` full-viewport (`<= 250ms` with `--selector`), leaves zero leftover `<style>` tags, restores scroll position, and does not spawn the UDS daemon.
 - Non-loopback `--cdp` endpoints (e.g. `http://192.168.1.25:9222`, `http://0.0.0.0:9222`) exit `1` by default without connecting or echoing credentials.
 
-### 4. Multi-Host Hook Schema & Fail-Open Runtime
+### 4. Concurrent Whole-Site `ui-drc sweep`, `--storage-state` & Zero-CDN HTML Inspector
+
+Drive `bin/ui-drc.mjs sweep` against an isolated multi-page local `:0` fixture (including clean, DRC, DFM, duplicate `/blog/post-*` template routes, a `/logout` trap link, and a cookie-authenticated `/dashboard` route):
+
+```sh
+node bin/ui-drc.mjs sweep "http://127.0.0.1:<port>" \
+  --max-pages 24 --max-per-template 2 --concurrency 6 \
+  --storage-state "$TMP_DIR/auth.json" \
+  --html "$TMP_DIR/sweep-report"
+node bin/ui-drc.mjs sweep --help
+```
+
+Verify:
+- `sweep --help` and `--help` stay `<= 50ms` with zero third-party top-level imports in `bin/ui-drc.mjs`.
+- 16 local screens at `--concurrency 6` finish in `<= 6,000ms` with `metrics.apiCalls === 0`, `schemaVersion === 2`, `kind === "sweep"`, and `screens[]` sorted by DRC severity descending.
+- Template dedup collapses `/blog/post-*` to `<= 2`, `/logout` is never requested, `--storage-state` accesses `/dashboard` without leaking cookies or URL query/hash into stdout, `data.json`, or `index.html`.
+- `$TMP_DIR/sweep-report/index.html` opens cleanly over `file://` with zero external CDN requests, interactive status/viewport filters, toggleable red DRC / amber DFM bounding boxes, 2× crops/`LoupeStrip`, and Triage-by-Exception (only flagged screens written to `shots/` and `crops/`).
+
+### 5. Multi-Host Hook Schema & Fail-Open Runtime
 
 ```sh
 node bin/ui-drc.mjs init-hook --target all --dry-run
@@ -68,7 +86,7 @@ Verify JSON/TS templates render cleanly for `agy`, `claude`, `codex`, and `pi` w
 - Real DRC page emits camelCase `{"decision":"continue","reason":"..."}` (`<= 1,600` chars) and exits `0`.
 - DFM-only page emits empty stdout, writes v2 `last-inspect.json` (`drcViolationCount: 0, dfmReviewCount >= 1`), and exits `0` (with `UI_DRC_DEBUG=1` logging `no_drc_violations` on stderr).
 
-### 5. Off-Happy-Path Probes (Pick Relevant Adjacents)
+### 6. Off-Happy-Path Probes (Pick Relevant Adjacents)
 
 - Unknown flag: `node bin/ui-drc.mjs inspect <url> --unknown-flag` -> exit `1` naming the unknown option.
 - Bad viewport: `node bin/ui-drc.mjs inspect <url> --viewport abc` -> exit `1` (`Invalid viewport`).
