@@ -35,7 +35,7 @@ Each invocation prints one JSON report. Use one viewport per invocation. For URL
 | `--allow-remote-cdp` | Explicitly opt in to a non-loopback `--cdp` endpoint (rejected by default). |
 | `--viewport WxH` | Set the viewport in CSS pixels. Default is 1280x800. |
 | `--selector <css>` or `--full-page` | Focus on one component or inspect the scrollable document. |
-| `--profile geometry\|a11y\|full` | Select rule profile: default `geometry` circuit breaker, opt-in `a11y` contrast audit, or `full` combined audit. |
+| `--profile geometry\|a11y\|full` | Select rule profile: default `geometry` (layout/geometry rules + APCA `\|Lc\| < 10` & WCAG `< 1.85` invisible-text circuit breaker), opt-in `a11y` contrast audit, or `full` combined audit. |
 | `--out-dir <dir>`, `--no-crops` | Write PNG evidence to a directory (default `.ui-drc`) or keep it in memory. |
 | `--config <path>` | Read policy and scoped waivers from another file. Default is `.ui-drc.json`. |
 | `--dump-snapshot <path>` | Save raw measurements for offline replay. |
@@ -157,7 +157,7 @@ Successful inspections atomically replace a per-directory `last-inspect.json` in
 
 To evaluate `ui-drc` on real daily edits before enabling blocking enforcement, install hooks with `--shadow` (`ui-drc init-hook --target <host> --shadow`), pass `--shadow` to `ui-drc hook`, or set `"hook": { "shadow": true }` in `.ui-drc.json`. Shadow mode runs the same Turn-Boundary Watermark Gate and `fast` local scan and updates `last-inspect.json`, but **never blocks `Stop`** (empty stdout, `exit 0` always) even when `drc.violations` are found.
 
-Every executed hook scan appends one compact privacy-safe JSONL line to `<repo>/.ui-drc/telemetry.jsonl` (auto-gitignored via `.ui-drc/.gitignore`, rotated to stay `<= 5 MB` and `<= 5,000` lines). Telemetry strips URL origins, query strings, hashes, and credentials — recording only the URL `path`, `mode` (`"shadow"` or `"enforce"`), `outcome`, `drcCategories`, `dfmCategories`, `waivedCount`, `durationMs`, `wouldBlock`, and `ts`.
+Every executed hook scan appends one compact privacy-safe JSONL line to `<repo>/.ui-drc/telemetry.jsonl` (auto-gitignored via `.ui-drc/.gitignore`, rotated to stay `<= 5 MB` and `<= 5,000` lines). Telemetry strips URL origins, query strings, hashes, and credentials — recording only the URL `path`, `mode` (`"shadow"` or `"enforce"`), `profile` (`"geometry"`, `"a11y"`, or `"full"`), `outcome`, `drcCategories`, `dfmCategories`, `waivedCount`, `durationMs`, `wouldBlock`, and `ts`.
 
 Summarize local rollout telemetry with zero third-party imports (`< 40ms`):
 
@@ -165,7 +165,7 @@ Summarize local rollout telemetry with zero third-party imports (`< 40ms`):
 ui-drc stats [--dir <path>] [--days <N>] [--json]
 ```
 
-`ui-drc stats` reports total UI turns scanned, shadow `wouldBlock` count and rate, per-rule DRC and DFM hit frequencies, waiver churn, p50/p95 hook latency, and a rollout readiness recommendation (`ready to enforce` vs `review noisy rules`).
+`ui-drc stats` reports total UI turns scanned, `byProfile` counts (`geometry`, `a11y`, `full`, `unknown`), shadow `wouldBlock` count and rate, per-rule DRC and DFM hit frequencies, waiver churn, p50/p95 hook latency, and a rollout readiness recommendation (`ready to enforce` vs `review noisy rules`).
 
 ## Verification
 
@@ -174,7 +174,36 @@ npm test
 UI_DRC_BENCH=1 node --test --test-name-pattern='skip-path p95' tests/hooks.test.mjs
 ```
 
-### Measured `v1.1.0` Benchmarks (`fast` mode: `0` API calls, `0` tokens, `$0`)
+### Measured `v1.2.0` Benchmarks (`fast` mode: `0` API calls, `0` tokens, `$0`)
+
+`v1.2.0` replaces the polarity-inverted WCAG `1.40` default text breaker with an **APCA-W3 `|Lc| < 10` (`WCAG < 1.85`) invisible-text circuit breaker** (preserving default protection against dark-on-dark and white-on-white theme collapses while eliminating light-mode subtle-caption FPs) and unifies `sr-only`, inner-scroll clipping, and `aria-hidden` visibility ownership across `dom.mjs`, `measure.mjs`, and `calibrate.mjs`.
+
+#### Real-Web Crater Corpus (70 HAR-Pinned Production Websites, 8 Strata, 100% Offline Replay)
+
+Every emitted real-web alert on the brand-new 20-site **Sealed Crater-Holdout v3** (zero URL overlap with the prior 50 sites) was independently triaged on 2× crops / `LoupeStrip` and viewport renders by `codex / gpt-6.3-astra (medium)`. **Zero post-unseal threshold tuning** was performed after unsealing Holdout v3.
+
+| Split | Sites | Profile | Hard DRC eFPR (`TRUE_FP` views) | DFM View FP Rate | Silent Sites (`0/0`) | Latency (`p50` / `p95`) | Offline Replay Parity |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| **Crater-Dev v1.2 (30 Dev + 20 Retired Holdout v2)** | 50 | `geometry` | **0.0%** (0/50; 1 borderline on `sentry`) | **6.0%** (3/50; 4 raw DFM views) | **45/50 (90.0%)** | 776–778 / 1,459–1,534 ms | **50/50 (`3.68 ms`)** |
+| — Crater-Dev (30) | 30 | `geometry` | **0.0%** (0/30; 1 borderline) | **3.3%** (1/30; 1 borderline) | **27/30 (90.0%)** | 778 / 1,459 ms | **30/30 (`2.01 ms`)** |
+| — Retired Holdout v2 (20) | 20 | `geometry` | **0.0%** (0/20, down from `20.0%` / 23 FPs) | **10.0%** (2/20, down from `25.0%` / 9 FPs) | **18/20 (90.0%)** | 776 / 1,534 ms | **20/20 (`1.67 ms`)** |
+| **Sealed Crater-Holdout v3 (one-time blind unseal)** | 20 | `geometry` | **5.0%** (1/20, 1 FP)\* | **25.0%** (5/20, 8 FPs; +3 borderline on 2 views) | **13/20 (65.0%)** | 725 / 2,638 ms | **20/20 (`1.80 ms`)** |
+| Sealed Crater-Holdout v3 (offline replay) | 20 | `full` | 1/20 raw DRC views (1 alert) | 10/20 raw DFM views (16 alerts) | — | offline | 20/20 |
+
+\* On 20 brand-new unseen public websites, **19/20 (95.0%)** had zero Hard DRC alerts (including `3/3` `light-saas`, `3/3` `dark-devtools`, `2/2` `tech-docs`, `3/3` `cjk-web`, `3/3` `mobile-375`, `2/2` `dense-data`, and `2/2` `editorial-media`), and **0/20** emitted contrast Hard DRC FPs under either `geometry` or `full`. The sole unseen Hard DRC FP (`primer.style`, `layout-overlap` `9.4px` / `overlapYRatio 0.303`) is a tight display `<h1>` line-box overlap with visible inter-line whitespace, left untuned post-unseal and logged for `v1.3` adjacent-line ink isolation.
+
+#### Real-Web Mutation Recall & Core Regression Suites (`v1.2.0`)
+
+| Suite | Scope | Key Result (`--profile geometry`, `0` tokens) |
+| --- | --- | --- |
+| **Unseen Holdout v3 Mutants** | 12 subtle cross-family mutants on 5 clean unseen sites (6 families × 2) | **100.0% (12/12)** localized kill rate (`6` DRC + `6` DFM, `12/12` verified, `0` external requests) |
+| **Crater-Dev Real-Web Mutants** | 36 subtle CSS/DOM mutants on 15 clean sites (6 defect families) | **97.2% (35/36)** strict localized kill rate (DRC `18/36`, DFM `17/36`, `100%` locHit on detected; `6/6` on 5 of 6 families) |
+| **140-View `dev-v11`** | 67 dirty / 73 clean synthetic + real-app views | **0.0% (0/73)** Hard DRC FPR, **100.0%** DRC precision, **1.4% (1/73)** DFM FPR (down from `2.7%`), **82.1% (55/67)** combined recall, `0` failedChecks |
+| **10-View Arena** | 6 dirty / 4 clean regression views | **100.0% (6/6)** recall, **0.0% (0/4)** FPR, **100.0% (6/6)** locHit, peak RSS `163.7 MiB`, `0` failedChecks |
+| **ZBY 15-Screen Offline Snapshots** | 15 production app states | **100% DRC precision (`5/5`)**: all `4/4` `@这张图` subtle-caption contrast FPs cleared (`09/10`), all `5/5` real geometry catches retained (`11/12/13`), DFM `8 → 4` on frozen v1.1 snapshots (`15.6 ms` offline replay) |
+| **Unit & Integration Suite (`npm test`)** | 154 tests (`--test-concurrency=3`) | **154/154 pass** (`--help` `27 ms`, warm `--selector` `226 ms`, `stats --json` `byProfile` `< 40 ms`, 16-screen `sweep` `<= 4.0 s`) |
+
+### Measured `v1.1.0` Benchmarks (Historical Reference)
 
 #### Real-Web Crater Corpus (50 HAR-Pinned Production Websites, 8 Strata, 100% Offline Replay)
 

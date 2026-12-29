@@ -3,7 +3,7 @@
 const help = `ui-drc inspect <url> | --url <url> | --cdp <endpoint>
   [--tab-url <glob>] [--allow-remote-cdp]
   [--viewport WxH] [--selector <css> | --full-page] [--mode fast|escalate|full]
-  [--profile geometry|a11y|full]  (default: geometry = layout/geometry rules + APCA |Lc| < 10 invisible-text circuit breaker)
+  [--profile geometry|a11y|full]  (default: geometry = layout/geometry rules + APCA |Lc| < 10 & WCAG < 1.85 invisible-text circuit breaker)
   [--config <path>] [--dump-snapshot <path>] [--no-crops] [--out-dir <dir>]
   [--no-daemon] [--json]
 ui-drc sweep [<originUrl>] [--urls <u1,u2,...> | --urls-file <file>]
@@ -36,7 +36,7 @@ Options:
   --concurrency <1..12>       Concurrent pages on one shared Chromium (default: 6)
   --viewports <WxH,...>       Comma-separated viewports (default: 1280x800)
   --viewport <WxH>            Single viewport shorthand (compat alias)
-  --profile geometry|a11y|full  Rule profile (default: geometry = layout/geometry rules + APCA |Lc| < 10 invisible-text circuit breaker)
+  --profile geometry|a11y|full  Rule profile (default: geometry = layout/geometry rules + APCA |Lc| < 10 & WCAG < 1.85 invisible-text circuit breaker)
   --include <glob>            Include route glob (repeatable or comma-separated)
   --exclude <glob>            Exclude route glob (repeatable or comma-separated)
   --storage-state <path>      Playwright storageState JSON for authenticated routes
