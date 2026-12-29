@@ -9,39 +9,58 @@ const paths = {
   codex: ".codex/hooks.json",
   pi: ".pi/extensions/ui-drc-hook.ts",
 };
-function update(target, original, remove) {
+
+function renderPiTemplate(base, shadow) {
+  if (!shadow) return base;
+  return base.replace(
+    '["hook", "--host", "generic", "--event", "stop"]',
+    '["hook", "--host", "generic", "--event", "stop", "--shadow"]',
+  );
+}
+
+function update(target, original, remove, shadow) {
   if (target === "pi") {
-    const template = readFileSync(new URL("./pi-hook.ts", import.meta.url), "utf8");
-    if (original !== undefined && original !== template)
+    const base = readFileSync(new URL("./pi-hook.ts", import.meta.url), "utf8");
+    const enforceTpl = renderPiTemplate(base, false);
+    const shadowTpl = renderPiTemplate(base, true);
+    if (original !== undefined && original !== enforceTpl && original !== shadowTpl)
       throw Error("Refusing to replace a customized Pi extension");
-    return remove ? null : template;
+    return remove ? null : shadow ? shadowTpl : enforceTpl;
   }
   const cfg = JSON.parse(original ?? "{}");
   const object = (value) => value && typeof value === "object" && !Array.isArray(value);
   if (!object(cfg)) throw Error("Expected a settings object");
-  const command = (event, timeout) => ({
+  const command = (event, timeout, isShadow = false) => ({
     type: "command",
-    command: "ui-drc hook --host " + target + " --event " + event,
+    command: "ui-drc hook --host " + target + " --event " + event + (isShadow ? " --shadow" : ""),
     timeout,
   });
-  const start = command("turn-start", 5),
-    stop = command("stop", 10);
+  const start = command("turn-start", 5, false);
+  const stopEnforce = command("stop", 10, false);
+  const stopShadow = command("stop", 10, true);
+  const stop = shadow ? stopShadow : stopEnforce;
   if (target === "agy") {
-    const value = { enabled: true, PreInvocation: [start], Stop: [stop] };
-    if (Object.hasOwn(cfg, "ui-drc") && !isDeepStrictEqual(cfg["ui-drc"], value))
+    const enforceVal = { enabled: true, PreInvocation: [start], Stop: [stopEnforce] };
+    const shadowVal = { enabled: true, PreInvocation: [start], Stop: [stopShadow] };
+    const value = shadow ? shadowVal : enforceVal;
+    if (
+      Object.hasOwn(cfg, "ui-drc") &&
+      !isDeepStrictEqual(cfg["ui-drc"], enforceVal) &&
+      !isDeepStrictEqual(cfg["ui-drc"], shadowVal)
+    )
       throw Error("Existing ui-drc hook has custom settings");
     if (remove) delete cfg["ui-drc"];
     else cfg["ui-drc"] = value;
   } else {
     if (!Object.hasOwn(cfg, "hooks")) cfg.hooks = {};
     if (!object(cfg.hooks)) throw Error("Expected a hooks object");
-    for (const [event, entry] of [
-      ["UserPromptSubmit", start],
-      ["Stop", stop],
+    for (const [event, entry, managed] of [
+      ["UserPromptSubmit", start, [{ hooks: [start] }]],
+      ["Stop", stop, [{ hooks: [stopEnforce] }, { hooks: [stopShadow] }]],
     ]) {
       const handlers = cfg.hooks[event] ?? [];
       const group = { hooks: [entry] };
-      const keep = handlers.filter((item) => !isDeepStrictEqual(item, group));
+      const keep = handlers.filter((item) => !managed.some((m) => isDeepStrictEqual(item, m)));
       if (!remove) keep.push(group);
       if (keep.length) cfg.hooks[event] = keep;
       else delete cfg.hooks[event];
@@ -52,12 +71,18 @@ function update(target, original, remove) {
   return JSON.stringify(cfg, null, 2) + "\n";
 }
 
-export function initHooks({ target = "all", dir = process.cwd(), dryRun = false, remove = false } = {}) {
+export function initHooks({
+  target = "all",
+  dir = process.cwd(),
+  shadow = false,
+  dryRun = false,
+  remove = false,
+} = {}) {
   if (target !== "all" && !Object.hasOwn(paths, target)) throw Error("Unknown host: " + target);
   const files = (target === "all" ? Object.keys(paths) : [target]).map((target) => {
     const path = resolve(dir, paths[target]);
     const original = existsSync(path) ? readFileSync(path, "utf8") : undefined;
-    const content = update(target, original, remove);
+    const content = update(target, original, remove, Boolean(shadow));
     return { target, path, content, changed: content !== original && !(remove && original === undefined) };
   });
   if (!dryRun)

@@ -46,7 +46,7 @@ async function server(t, cwd) {
       if(req.url==="/redirect" || (req.url==="/switch" && req.headers["user-agent"].includes("Chrome")))res.writeHead(302,{Location:"/login"});
       else res.setHeader("Content-Type",req.url==="/api"?"application/json":"text/html");
       res.end('<!doctype html><button id="save" style="display:block;width:180px;height:64px;padding-top:25px">Save</button>'+
-        (req.url==="/review"?"":'<div id="clip" style="height:12px;overflow:hidden;font:24px/32px sans-serif">Clipped text</div>'));
+        (req.url.split("?")[0]==="/review"?"":'<div id="clip" style="height:12px;overflow:hidden;font:24px/32px sans-serif">Clipped text</div>'));
     }).listen(0,"127.0.0.1",function(){process.send(this.address().port)});
   `,
     ],
@@ -264,6 +264,136 @@ test("install, dry-run, preserve unrelated handlers, remove and check static Pi 
   await init("--remove");
   assert.deepEqual(JSON.parse(readFileSync(settings)), existing);
   assert.ok(!existsSync(join(cwd, ".pi/extensions/ui-drc-hook.ts")));
+});
+test("init-hook --shadow installs non-blocking Stop commands, graduates cleanly, and removes cleanly", async () => {
+  const { cwd } = fixture();
+  const init = async (...args) =>
+    JSON.parse((await cli(cwd, ["init-hook", "--target", "all", ...args])).stdout);
+  mkdirSync(join(cwd, ".claude"));
+  const settings = join(cwd, ".claude/settings.json");
+  const existing = { hooks: { Stop: [{ hooks: [{ command: "other" }] }] } };
+  writeFileSync(settings, JSON.stringify(existing));
+
+  const { files } = await init("--shadow", "--dry-run");
+  assert.equal(files.length, 4);
+  for (const { target, content } of files) {
+    if (target === "pi") {
+      assert.match(content, /"--host",\s*"generic",\s*"--event",\s*"stop",\s*"--shadow"/);
+      await cliCheck(content);
+    } else {
+      const cfg = JSON.parse(content);
+      const group = target === "agy" ? cfg["ui-drc"] : cfg.hooks;
+      const startEntry = group[target === "agy" ? "PreInvocation" : "UserPromptSubmit"].at(-1);
+      const stopEntry = group.Stop.at(-1);
+      assert.equal(
+        (target === "agy" ? startEntry : startEntry.hooks[0]).command,
+        "ui-drc hook --host " + target + " --event turn-start",
+      );
+      assert.equal(
+        (target === "agy" ? stopEntry : stopEntry.hooks[0]).command,
+        "ui-drc hook --host " + target + " --event stop --shadow",
+      );
+    }
+  }
+
+  // Install shadow, re-install idempotently, graduate to enforce, then remove
+  await init("--shadow");
+  const repeat = await init("--shadow");
+  assert.ok(repeat.files.every((f) => f.changed === false));
+  const graduate = await init();
+  assert.ok(graduate.files.every((f) => f.changed === true));
+  await init("--shadow");
+  await init("--remove");
+  assert.deepEqual(JSON.parse(readFileSync(settings)), existing);
+  assert.ok(!existsSync(join(cwd, ".pi/extensions/ui-drc-hook.ts")));
+});
+test("shadow mode via --shadow never blocks on real DRC page, writes receipt, strips URL query/hash, and feeds ui-drc stats", async (t) => {
+  const f = fixture("agy"),
+    baseUrl = await server(t, f.cwd),
+    urlWithSecrets = baseUrl + "/checkout?token=secret_tok_999&user=alice#billing";
+  await f.start();
+  f.edit();
+  const payload = JSON.stringify({
+    workspacePaths: [f.cwd],
+    conversationId: f.cwd,
+    turn_id: "one",
+    invocationNum: 0,
+    terminationReason: "NO_TOOL_CALL",
+  });
+  const res = await cli(
+    base,
+    ["hook", "--host", "agy", "--event", "stop", "--shadow"],
+    payload,
+    { UI_DRC_URL: urlWithSecrets },
+  );
+  skip(res, "shadow_would_block");
+  // Receipt was still written
+  const r = JSON.parse(readFileSync(f.receipt, "utf8"));
+  assert.equal(r.schemaVersion, 2);
+  assert.ok(r.drcViolationCount >= 1);
+
+  // Telemetry JSONL exists, is gitignored, and never leaks query/hash/tokens
+  const ledgerPath = join(f.cwd, ".ui-drc", "telemetry.jsonl");
+  assert.ok(existsSync(ledgerPath));
+  const raw = readFileSync(ledgerPath, "utf8");
+  assert.doesNotMatch(raw, /secret_tok_999|user=alice|#billing|127\.0\.0\.1/);
+  const [entry] = raw.trimEnd().split("\n").map((l) => JSON.parse(l));
+  assert.equal(entry.path, "/checkout");
+  assert.equal(entry.mode, "shadow");
+  assert.equal(entry.outcome, "would_block");
+  assert.equal(entry.wouldBlock, true);
+  assert.ok(entry.drcCategories.includes("vertical-clipping"));
+  assert.ok(entry.durationMs >= 0);
+
+  // ui-drc stats --json reflects wouldBlock: 1 accurately
+  const statsRes = await cli(f.cwd, ["stats", "--dir", f.cwd, "--json"]);
+  const stats = JSON.parse(statsRes.stdout);
+  assert.equal(stats.totalScans, 1);
+  assert.equal(stats.shadowScans, 1);
+  assert.equal(stats.wouldBlock, 1);
+  assert.equal(stats.wouldBlockRate, 1);
+  assert.equal(stats.drcByRule["vertical-clipping"], 1);
+});
+
+test("shadow mode via .ui-drc.json hook.shadow never blocks on real DRC page and records DFM-only shadow cleanly", async (t) => {
+  const f = fixture("codex"),
+    baseUrl = await server(t, f.cwd);
+  f.edit(".ui-drc.json", JSON.stringify({ hook: { shadow: true } }));
+  await f.start();
+  f.edit("view.css", "a{color:red}");
+  skip(await f.stop(baseUrl + "/broken?session=xyz"), "shadow_would_block");
+
+  // Second turn on DFM-only route
+  await f.run("turn-start", { turn_id: "two" });
+  f.edit("view.css", "a{color:blue}");
+  skip(await f.stop(baseUrl + "/review?token=abc", { turn_id: "two" }), "no_drc_violations");
+
+  const stats = JSON.parse((await cli(f.cwd, ["stats", "--dir", f.cwd, "--json"])).stdout);
+  assert.equal(stats.totalScans, 2);
+  assert.equal(stats.shadowScans, 2);
+  assert.equal(stats.wouldBlock, 1);
+  assert.equal(stats.wouldBlockRate, 0.5);
+  assert.ok(stats.drcByRule["vertical-clipping"] >= 1);
+  assert.ok(stats.dfmByRule["optical-centering"] >= 1);
+
+  const ledger = readFileSync(join(f.cwd, ".ui-drc", "telemetry.jsonl"), "utf8");
+  assert.doesNotMatch(ledger, /session=xyz|token=abc/);
+});
+
+test("enforce mode hook records blocked telemetry with wouldBlock: false", async (t) => {
+  const f = fixture("codex"),
+    url = await server(t, f.cwd);
+  await f.start();
+  f.edit();
+  const res = await f.stop(url + "/enforce?secret=123");
+  assert.equal(JSON.parse(res.stdout).decision, "block");
+  const ledger = readFileSync(join(f.cwd, ".ui-drc", "telemetry.jsonl"), "utf8");
+  assert.doesNotMatch(ledger, /secret=123/);
+  const [entry] = ledger.trimEnd().split("\n").map((l) => JSON.parse(l));
+  assert.equal(entry.path, "/enforce");
+  assert.equal(entry.mode, "enforce");
+  assert.equal(entry.outcome, "blocked");
+  assert.equal(entry.wouldBlock, false);
 });
 function cliCheck(content) {
   execFileSync(process.execPath, ["--input-type=module", "--check"], { input: content });

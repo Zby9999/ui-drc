@@ -32,6 +32,10 @@ When design intent is established, scope a waiver to one rule on one element. Us
 
 Recheck and confirm only the intended item moved to `waived`. Never use wildcard rules or page-wide selectors to silence findings.
 
+## Dark launch (`--shadow`) & field telemetry (`ui-drc stats`)
+
+When rolling out Stop Hooks in a new repository, start in non-blocking shadow mode (`ui-drc init-hook --target <host> --shadow` or `"hook": { "shadow": true }` in `.ui-drc.json`). Shadow mode runs the same Turn-Boundary Watermark Gate and `fast` local scan and updates `last-inspect.json`, but never blocks `Stop` (empty stdout, `exit 0`) and logs a privacy-safe summary (URL `path` only, no HTML/query/hash/tokens) to `<repo>/.ui-drc/telemetry.jsonl`. Review rollout readiness at any time with `ui-drc stats [--days 7] [--json]` before switching to blocking enforcement (`ui-drc init-hook --target <host>`).
+
 ## Optional System-2 review
 
 If external visual review is authorized and `OPENAI_API_KEY` is available, run `ui-drc inspect http://127.0.0.1:3000/settings --mode escalate`. This sends DFM evidence and measurements for a single System-2 review when there are pending items. It needs no System-1 configuration. Check the returned verdicts against design intent and read `metrics` for usage. The automatic hook always stays in fast mode.

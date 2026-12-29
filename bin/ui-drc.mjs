@@ -13,8 +13,17 @@ ui-drc sweep [<originUrl>] [--urls <u1,u2,...> | --urls-file <file>]
   [--html <dir>] [--out-dir <dir>] [--save-all-shots] [--no-crops]
   [--full-page] [--config <path>] [--budget-ms <ms>] [--json]
 ui-drc daemon start|stop|status
-ui-drc init-hook [--target agy|codex|claude|pi|all] [--dir <dir>] [--dry-run] [--remove]
-ui-drc hook --host agy|codex|claude|generic --event turn-start|stop`;
+ui-drc init-hook [--target agy|codex|claude|pi|all] [--dir <dir>] [--shadow] [--dry-run] [--remove]
+ui-drc hook --host agy|codex|claude|generic --event turn-start|stop [--shadow]
+ui-drc stats [--dir <dir>] [--days <N>] [--json]`;
+
+const statsHelp = `ui-drc stats [options]
+  Summarize local field telemetry from .ui-drc/telemetry.jsonl (zero third-party deps).
+
+Options:
+  --dir <path>    Repository directory containing .ui-drc/telemetry.jsonl (default: cwd)
+  --days <N>      Only include scans from the last N days
+  --json          Emit machine-readable JSON summary to stdout`;
 
 const sweepHelp = `ui-drc sweep [<originUrl>] [options]
   Zero-token concurrent whole-site visual QA scanner with built-in HTML inspector.
@@ -45,6 +54,10 @@ if (command === "sweep" && (args.includes("--help") || args.includes("-h"))) {
   console.log(sweepHelp);
   process.exit(0);
 }
+if (command === "stats" && (args.includes("--help") || args.includes("-h"))) {
+  console.log(statsHelp);
+  process.exit(0);
+}
 if (!command || command === "--help" || (command !== "hook" && args.includes("--help")) || command === "-h") {
   console.log(help);
   process.exit(0);
@@ -58,7 +71,7 @@ async function main() {
     import("node:path"),
   ]);
   if (command === "hook") {
-    const { values } = parseArgs({ args, options: { host: str, event: str } });
+    const { values } = parseArgs({ args, options: { host: str, event: str, shadow: flag } });
     let input = "";
     for await (const chunk of process.stdin.setEncoding("utf8")) {
       input += chunk;
@@ -73,12 +86,32 @@ async function main() {
     const { initHooks } = await import("../src/hook-install.mjs");
     const { values: v } = parseArgs({
       args,
-      options: { target: str, dir: str, "dry-run": flag, remove: flag },
+      options: { target: str, dir: str, shadow: flag, "dry-run": flag, remove: flag },
     });
-    return initHooks({ target: v.target, dir: v.dir, dryRun: v["dry-run"], remove: v.remove });
+    return initHooks({
+      target: v.target,
+      dir: v.dir,
+      shadow: v.shadow,
+      dryRun: v["dry-run"],
+      remove: v.remove,
+    });
   }
   if (command === "daemon" && ["start", "stop", "status"].includes(args[0]))
     return (await import("../src/daemon-client.mjs")).daemonRequest(args[0]);
+  if (command === "stats") {
+    const { values: v } = parseArgs({
+      args,
+      options: { dir: str, days: str, json: flag },
+    });
+    const { computeStats, formatStatsText } = await import("../src/telemetry.mjs");
+    const summary = computeStats({
+      dir: v.dir ? resolve(v.dir) : process.cwd(),
+      days: v.days !== undefined ? Number(v.days) : undefined,
+    });
+    if (v.json) return summary;
+    console.log(formatStatsText(summary));
+    return;
+  }
   if (command === "sweep") {
     const multiStr = { type: "string", multiple: true };
     const { values: v, positionals } = parseArgs({

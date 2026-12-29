@@ -53,7 +53,7 @@ function watermark(root, hook, files) {
   return result;
 }
 
-export async function evaluateStopHook({ host = "generic", event = "stop", payload: p }) {
+export async function evaluateStopHook({ host = "generic", event = "stop", shadow = false, payload: p }) {
   try {
     if (!["agy", "claude", "codex", "generic"].includes(host) || !["turn-start", "stop"].includes(event))
       return;
@@ -74,7 +74,7 @@ export async function evaluateStopHook({ host = "generic", event = "stop", paylo
     const release = acquire(file + ".lock");
     if (!release) return skip("concurrent_lock_busy");
     try {
-      return await gate({ host, event, p, cwd, file });
+      return await gate({ host, event, shadow: Boolean(shadow), p, cwd, file });
     } finally {
       release();
     }
@@ -84,9 +84,10 @@ export async function evaluateStopHook({ host = "generic", event = "stop", paylo
   }
 }
 
-async function gate({ host, event, p, cwd, file }) {
+async function gate({ host, event, shadow, p, cwd, file }) {
   const state = readJson(file, {});
   const started = Date.now();
+  const startedPerf = performance.now();
   const hints = host === "generic" && Array.isArray(p.editedUiFiles);
   const turn = hints ? p.turn_id : state.currentTurnId;
   if (event === "stop") {
@@ -152,7 +153,34 @@ async function gate({ host, event, p, cwd, file }) {
     policy: config.policy,
     waivers: config.waivers,
   });
-  if (!report.drc.violations.length) return skip("no_drc_violations");
+  const isShadow = Boolean(shadow || hook.shadow);
+  const drcCategories = report.drc.violations.map((v) => v.category);
+  const dfmCategories = report.dfm.needs_review.map((v) => v.category);
+  const hasDrc = drcCategories.length > 0;
+  try {
+    const { appendTelemetry } = await import("./telemetry.mjs");
+    appendTelemetry(root, {
+      ts: Date.now(),
+      url: report.url,
+      mode: isShadow ? "shadow" : "enforce",
+      outcome: hasDrc
+        ? isShadow
+          ? "would_block"
+          : "blocked"
+        : dfmCategories.length > 0
+          ? "dfm_only"
+          : "clean",
+      drcCategories,
+      dfmCategories,
+      waivedCount: report.waived?.length ?? 0,
+      durationMs: Math.round(performance.now() - startedPerf),
+      wouldBlock: isShadow && hasDrc,
+    });
+  } catch (e) {
+    if (process.env.UI_DRC_DEBUG === "1") console.error(e.message);
+  }
+  if (!hasDrc) return skip("no_drc_violations");
+  if (isShadow) return skip("shadow_would_block");
   const path = join(outDir, "report.json");
   atomic(path, report);
   const reason = baton(report, path);

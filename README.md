@@ -117,11 +117,14 @@ Run these commands in the target repository. Ensure the host can resolve `ui-drc
 
 ```sh
 ui-drc init-hook --target all --dry-run
+ui-drc init-hook --target codex --shadow
 ui-drc init-hook --target codex
 ui-drc init-hook --target codex --remove
+ui-drc stats --days 7
+ui-drc stats --days 7 --json
 ```
 
-Use `--dir <project>` to select another directory. Choose a single host or `all`. Installation preserves unrelated handlers. Review and trust Codex hooks through `/hooks`.
+Use `--dir <project>` to select another directory. Choose a single host or `all`. Installation preserves unrelated handlers. Pass `--shadow` to deploy in non-blocking dark-launch mode first, then re-run without `--shadow` to graduate to blocking enforcement. Review and trust Codex hooks through `/hooks`.
 
 | Target | File | Events |
 | --- | --- | --- |
@@ -139,6 +142,7 @@ Set `UI_DRC_URL` to pin a loopback preview or configure `.ui-drc.json` at the re
   "urls": ["http://127.0.0.1:3000"],
   "hook": {
     "enabled": true,
+    "shadow": false,
     "viewport": "1280x800",
     "routeMap": { "src/pages/settings/**": "/settings" }
   }
@@ -148,6 +152,20 @@ Set `UI_DRC_URL` to pin a loopback preview or configure `.ui-drc.json` at the re
 Without an explicit URL, the hook tries the same working directory's last inspection URL for up to 24 hours, then loopback listeners owned by processes working inside this repository. It probes for HTML with a 250ms timeout. A route map can select a path, otherwise automatic discovery can infer static pages or use the root. Ambiguous candidates, failed probes and unavailable browsers silently pass. The hook never starts a preview server.
 
 Successful inspections atomically replace a per-directory `last-inspect.json` in the private runtime directory. Hooks skip edits covered by its timestamp. Only `drc.violations` can request one continuation. A DFM-only scan passes silently. The CLI exits 0 on hook errors and has a five-second watchdog. Use `UI_DRC_DEBUG=1` for skip reasons on stderr or `UI_DRC_DISABLED=1` to disable hooks. Reports, crops and receipts can contain page data and URLs. Avoid credentials in preview URLs.
+
+### Shadow mode (`--shadow`) & field telemetry (`ui-drc stats`)
+
+To evaluate `ui-drc` on real daily edits before enabling blocking enforcement, install hooks with `--shadow` (`ui-drc init-hook --target <host> --shadow`), pass `--shadow` to `ui-drc hook`, or set `"hook": { "shadow": true }` in `.ui-drc.json`. Shadow mode runs the same Turn-Boundary Watermark Gate and `fast` local scan and updates `last-inspect.json`, but **never blocks `Stop`** (empty stdout, `exit 0` always) even when `drc.violations` are found.
+
+Every executed hook scan appends one compact privacy-safe JSONL line to `<repo>/.ui-drc/telemetry.jsonl` (auto-gitignored via `.ui-drc/.gitignore`, rotated to stay `<= 5 MB` and `<= 5,000` lines). Telemetry strips URL origins, query strings, hashes, and credentials — recording only the URL `path`, `mode` (`"shadow"` or `"enforce"`), `outcome`, `drcCategories`, `dfmCategories`, `waivedCount`, `durationMs`, `wouldBlock`, and `ts`.
+
+Summarize local rollout telemetry with zero third-party imports (`< 40ms`):
+
+```sh
+ui-drc stats [--dir <path>] [--days <N>] [--json]
+```
+
+`ui-drc stats` reports total UI turns scanned, shadow `wouldBlock` count and rate, per-rule DRC and DFM hit frequencies, waiver churn, p50/p95 hook latency, and a rollout readiness recommendation (`ready to enforce` vs `review noisy rules`).
 
 ## Verification
 

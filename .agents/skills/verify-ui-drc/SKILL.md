@@ -76,14 +76,17 @@ Verify:
 - Template dedup collapses `/blog/post-*` to `<= 2`, `/logout` is never requested, `--storage-state` accesses `/dashboard` without leaking cookies or URL query/hash into stdout, `data.json`, or `index.html`.
 - `$TMP_DIR/sweep-report/index.html` opens cleanly over `file://` with zero external CDN requests, interactive status/viewport filters, toggleable red DRC / amber DFM bounding boxes, 2× crops/`LoupeStrip`, and Triage-by-Exception (only flagged screens written to `shots/` and `crops/`).
 
-### 5. Multi-Host Hook Schema & Fail-Open Runtime
+### 5. Multi-Host Hook Schema, Shadow Mode (`--shadow`) & Field Telemetry (`ui-drc stats`)
 
 ```sh
 node bin/ui-drc.mjs init-hook --target all --dry-run
+node bin/ui-drc.mjs init-hook --target all --shadow --dry-run
+node bin/ui-drc.mjs stats --help
 ```
 
-Verify JSON/TS templates render cleanly for `agy`, `claude`, `codex`, and `pi` without modifying the repo. When verifying hook logic changes, pipe a synthetic `Stop` payload to `node bin/ui-drc.mjs hook --host agy --event stop` in an isolated temp git repo with `UI_DRC_URL` pinned to the local `:0` fixture and confirm:
-- Real DRC page emits camelCase `{"decision":"continue","reason":"..."}` (`<= 1,600` chars) and exits `0`.
+Verify JSON/TS templates render cleanly for `agy`, `claude`, `codex`, and `pi` without modifying the repo. When verifying hook logic changes, pipe a synthetic `Stop` payload to `node bin/ui-drc.mjs hook --host agy --event stop` (and `--shadow`) in an isolated temp git repo with `UI_DRC_URL` pinned to the local `:0` fixture and confirm:
+- Real DRC page (enforce mode) emits camelCase `{"decision":"continue","reason":"..."}` (`<= 1,600` chars) and exits `0`.
+- Real DRC page (`--shadow` or `.ui-drc.json` `"hook": { "shadow": true }`) emits empty stdout, exits `0`, writes v2 `last-inspect.json`, appends one privacy-safe JSONL line to `<repo>/.ui-drc/telemetry.jsonl` (URL query/hash/tokens stripped, `.ui-drc/` gitignored, `wouldBlock: true`), and `node bin/ui-drc.mjs stats --dir <repo> --json` reports `wouldBlock: 1` accurately in `< 40ms`.
 - DFM-only page emits empty stdout, writes v2 `last-inspect.json` (`drcViolationCount: 0, dfmReviewCount >= 1`), and exits `0` (with `UI_DRC_DEBUG=1` logging `no_drc_violations` on stderr).
 
 ### 6. Off-Happy-Path Probes (Pick Relevant Adjacents)
