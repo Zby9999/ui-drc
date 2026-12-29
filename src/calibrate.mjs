@@ -60,20 +60,20 @@ function classify({ category, metrics: m, flags: f }, p) {
         (f.hasInlineShortcutChild && !padHAsym);
       const x = anchored ? 0 : (r.hDeltaPx ?? r.hOffsetPx);
       const xMin =
-        p.optical.ruler === "hybrid" && rulers.controlKind === "icon-text" && !padHAsym ? 6 : 3.5;
+        p.optical.ruler === "hybrid" && rulers.controlKind === "icon-text" && !padHAsym ? 6 : 4;
       const yMin =
         p.optical.ruler === "hybrid" &&
         rulers.controlKind === "text-only" &&
         f.hasDescender &&
         y > 0 &&
         !padVAsym
-          ? 4.8
+          ? 5.2
           : p.optical.ruler === "hybrid" &&
               rulers.controlKind === "single-icon" &&
               rulers.m1?.vDeltaPx != null &&
               Math.abs(rulers.m1.vDeltaPx) <= 1
-            ? 4.5
-            : 3.5;
+            ? 4.8
+            : 4;
       return Math.abs(x) > Math.abs(y)
         ? offset("Horizontal ink margin difference measures", x, xMin)
         : offset("Vertical ink margin difference measures", y, yMin);
@@ -94,7 +94,7 @@ function classify({ category, metrics: m, flags: f }, p) {
         f.isSingleCornerFloating ||
         m.insetPx < 2 ||
         m.insetPx > 24 ||
-        (m.outerRadiusPx != null && (m.outerRadiusPx <= 2 || m.insetPx >= m.outerRadiusPx * 0.7))
+        (m.outerRadiusPx != null && (m.outerRadiusPx <= 2 || m.insetPx >= m.outerRadiusPx * 0.65))
       )
         return;
       return offset("Inner radius differs from the concentric radius by", m.concentricRadiusDeltaPx);
@@ -117,7 +117,7 @@ function classify({ category, metrics: m, flags: f }, p) {
       if (
         !f.isDisabled &&
         !f.hasShadow &&
-        m.contrastRatio <= 2.6 &&
+        m.contrastRatio <= 2.5 &&
         (f.isControlOrPill || f.isControlOrHeading || m.contrastRatio < p.drc.textMinContrast)
       )
         return review("Overlay text contrast measures", m.contrastRatio, 3 / m.contrastRatio, ":1");
@@ -144,16 +144,22 @@ function classify({ category, metrics: m, flags: f }, p) {
         m.overlapPx,
         "Separate the overlapping items with gap or allow wrapping.",
       );
-    case "vertical-clipping":
-      if (f.hasLineClamp || f.isAriaHidden) return;
-      if (f.clippedFullLine || m.clipPx >= 5.5)
+    case "vertical-clipping": {
+      if (f.hasLineClamp || (f.isAriaHidden && !f.hasVisibleSiblingLineInClip)) return;
+      const scrollOver =
+        m.scrollHeightPx != null && m.containerHeightPx != null ? m.scrollHeightPx - m.containerHeightPx : 0;
+      const lineBoxOver =
+        m.lineHeightPx != null && m.containerHeightPx != null ? m.lineHeightPx - m.containerHeightPx : 0;
+      const effClipPx = Math.max(m.clipPx, Math.min(scrollOver, lineBoxOver));
+      if (f.clippedFullLine || effClipPx >= 5.5)
         return block(
           "Text extends past the vertical clip by",
-          m.clipPx,
+          effClipPx,
           "Increase available height or allow vertical scrolling.",
         );
       if (m.clipPx >= 3.5) return review("Text extends past the vertical clip by", m.clipPx, m.clipPx / 3.5);
       return;
+    }
     case "horizontal-overflow": {
       if (f.hasEllipsis || (g.suppressScrollableOverflowX && f.insideHorizontalScroll)) return;
       const hard = m.kind === "non-ellipsis-clip";

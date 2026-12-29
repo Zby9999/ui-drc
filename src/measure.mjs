@@ -181,6 +181,7 @@ function bandIndex(band) {
     get,
     px,
     lines,
+    panels,
     nodes: nodes.filter((a) => get(a).visible && !/^(html|body)$/.test(a.tag)),
     parent: (a) => nodes[a.p],
     kids: (a) => a.children.map((i) => nodes[i]).filter((v) => get(v).visible),
@@ -583,7 +584,7 @@ function craft(a, idx, emit, band) {
           concentricRadiusDeltaPx: round(innerRadiusPx - expectedInnerRadiusPx),
         },
         {
-          insetExceedsCouplingLimit: insetPx > 24 || outerRadiusPx <= 2 || insetPx >= outerRadiusPx * 0.7,
+          insetExceedsCouplingLimit: insetPx > 24 || outerRadiusPx <= 2 || insetPx >= outerRadiusPx * 0.65,
           isFullPillOrCircleInner: innerRadiusPx >= min(a.w, a.h) / 2 - 1 || max(...a.radius) >= 999,
           isSingleCornerFloating: matched.length < 2 && a.out,
         },
@@ -595,7 +596,11 @@ function craft(a, idx, emit, band) {
     const flow = kids.filter((c) => !c.out);
     let peers = flow.filter(field),
       footer = false;
-    if (peers.length < 3 && flow.length >= 3 && flow.every((c) => abs(c.h - flow[0].h) < 2 && c.h >= 80)) {
+    if (
+      peers.length < 3 &&
+      flow.length >= 3 &&
+      flow.every((c) => abs(c.y - flow[0].y) < 2 && abs(c.h - flow[0].h) < 2 && c.h >= 80)
+    ) {
       peers = flow
         .map((c) =>
           idx
@@ -604,13 +609,36 @@ function craft(a, idx, emit, band) {
             .findLast(field),
         )
         .filter(Boolean);
+      if (peers.length < flow.length) {
+        const slotLists = flow.map((c) => idx.kids(c).filter((k) => !k.out));
+        const nSlots = slotLists[0].length;
+        if (nSlots >= 2 && slotLists.every((list) => list.length === nSlots)) {
+          const lasts = slotLists.map((list) => list[nSlots - 1]);
+          if (
+            lasts.every(
+              (el) =>
+                el.tag === lasts[0].tag &&
+                el.h >= 14 &&
+                abs(el.h - lasts[0].h) <= 4 &&
+                idx.get(el).parts.length > 0,
+            )
+          )
+            peers = lasts;
+        }
+      }
       footer = true;
     }
     if (peers.length >= 3 && peers.every((c) => overlapY(c, peers[0]) > 0)) {
       const mid = median(peers.map(cy));
       for (const c of peers) {
         const siblingDriftPx = round(cy(c) - mid);
-        if (abs(siblingDriftPx) >= 0.5)
+        if (abs(siblingDriftPx) >= 0.5) {
+          const visC = clampToViewport(c, band.capW, band.capH);
+          const fullyOccluded =
+            !visC ||
+            idx.panels.some(
+              (v) => !idx.get(c).chain.includes(v) && c.paintRank < v.paintRank && overlapRatio(visC, v) >= 0.9,
+            );
           emit(
             "sibling-alignment",
             c,
@@ -619,9 +647,10 @@ function craft(a, idx, emit, band) {
               siblingDriftPx,
               peerCount: peers.length,
             },
-            { equalHeightPeerCards: footer },
+            { equalHeightPeerCards: footer, occludedByOpaqueOverlay: fullyOccluded },
             a,
           );
+        }
       }
     }
   }
@@ -738,11 +767,20 @@ function textMeasurements(idx, band, emit) {
         bottomClipPx = t.b - c.b + c.border[2],
         clipPx = max(topClipPx, bottomClipPx);
       if (clipPx < CAPTURE_FLOORS.verticalClipMinPx) continue;
+      const hasVisibleSiblingLineInClip = info.parts.some(
+        (other) =>
+          other.owner === a &&
+          other.textNodeId === t.textNodeId &&
+          !!other.ink &&
+          other.y >= c.y + c.border[0] - 2 &&
+          other.b <= c.b - c.border[2] + 2,
+      );
       const flags = {
         clippedFullLine: clipPx >= t.h,
         isHeading: a.isHeading,
         hasLineClamp: !!c.lineClamp,
         decorativeCroppedHero: hero(c, idx),
+        ...(hasVisibleSiblingLineInClip ? { hasVisibleSiblingLineInClip: true } : {}),
       };
       emit(
         "vertical-clipping",
@@ -899,8 +937,15 @@ function surfaces(a, idx, emit, band) {
     info.parts.length;
   if ((track || card || (a.ctrl && a.bg)) && a.y >= 2 && a.b < band.capH - 2) {
     const x = track ? a.r - 2 : cx(a),
-      outside = sample(x, a.y - 1.5),
-      fill = sample(x, track ? cy(a) : a.y + a.border[0] + 1);
+      yOut = a.y - 1.5,
+      yFill = track ? cy(a) : a.y + a.border[0] + 1,
+      outside = sample(x, yOut),
+      fill = sample(x, yFill);
+    const pointCovered = (px, py) =>
+      idx.panels.some(
+        (v) => !info.chain.includes(v) && a.paintRank < v.paintRank && px >= v.x && px <= v.r && py >= v.y && py <= v.b,
+      );
+    const sampleOccluded = pointCovered(x, yOut) || pointCovered(x, yFill);
     const edge = a.border[0] ? sample(x, a.y + 0.5) : fill;
     const contrastRatio = max(ratio(lum(fill), lum(outside)), ratio(lum(edge), lum(outside)));
     if (contrastRatio <= CAPTURE_FLOORS.surfaceContrastMaxRatio) {
@@ -916,7 +961,11 @@ function surfaces(a, idx, emit, band) {
           surfaceRgbDiff: diff(fill, outside),
           surroundUniformityRatio: round(ratio(lum(sample(x, a.b + 1)), lum(outside))),
         },
-        { hasShadow: a.shadow, isControlOrHeading: a.ctrl || a.isHeading },
+        {
+          hasShadow: a.shadow,
+          isControlOrHeading: a.ctrl || a.isHeading,
+          ...(sampleOccluded ? { occludedByOpaqueOverlay: true } : {}),
+        },
       );
     }
   }

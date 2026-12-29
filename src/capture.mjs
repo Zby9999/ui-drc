@@ -101,7 +101,7 @@ async function measure(page, band, fullPage, request, remaining, timings) {
       scopeSelector: request.selector || null,
     });
     const decode = (png) => {
-      let image = sharp(png);
+      let image = sharp(png, { sequentialRead: true });
       if (local.capH !== height)
         image = image.extract({
           left: 0,
@@ -111,7 +111,8 @@ async function measure(page, band, fullPage, request, remaining, timings) {
         });
       return image.removeAlpha().raw().toBuffer({ resolveWithObject: true });
     };
-    const [a, b] = await Promise.all([decode(band.fullPng), decode(base)]);
+    const a = await decode(band.fullPng);
+    const b = await decode(base);
     // The builder calls extractBandMeasurements synchronously. Only encoded evidence escapes.
     let part;
     try {

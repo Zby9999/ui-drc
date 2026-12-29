@@ -323,3 +323,36 @@ test("overlay-contrast ignores near-3:1 glass pills, text-text catches 3px headi
   );
   assert.equal(dirty.dfm.needs_review.length, 2);
 });
+test("vertical-clipping allows partially-visible aria-hidden text nodes while keeping fully offscreen aria-hidden slides suppressed", () => {
+  const clean = calibrateSnapshot(
+    snapshot(["vertical-clipping", { clipPx: 36 }, { isAriaHidden: true, clippedFullLine: true, hasVisibleSiblingLineInClip: false }]),
+  );
+  assert.equal(clean.hasViolations, false);
+
+  const dirty = calibrateSnapshot(
+    snapshot(["vertical-clipping", { clipPx: 20 }, { isAriaHidden: true, clippedFullLine: true, hasVisibleSiblingLineInClip: true }]),
+  );
+  assert.equal(dirty.drc.violations.length, 1);
+  assert.equal(dirty.drc.violations[0].category, "vertical-clipping");
+});
+test("vertical-clipping escalates >=5.5px CSS line-box overflow to DRC while keeping <=5px micro-clips in DFM", () => {
+  const lineBoxClip = calibrateSnapshot(
+    snapshot(
+      ["vertical-clipping", { clipPx: 2, lineHeightPx: 30, containerHeightPx: 24, scrollHeightPx: 30 }, {}, 0],
+      ["micro-clip", { microClipPx: 2, inkTouchesClipEdge: true, lineHeightPx: 30 }, {}, 0],
+    ),
+  );
+  assert.equal(lineBoxClip.drc.violations.length, 1);
+  assert.equal(lineBoxClip.drc.violations[0].category, "vertical-clipping");
+  assert.equal(lineBoxClip.dfm.needs_review.length, 0);
+
+  const microClip = calibrateSnapshot(
+    snapshot(
+      ["vertical-clipping", { clipPx: 5, lineHeightPx: 20, containerHeightPx: 17, scrollHeightPx: 22 }, {}, 0],
+      ["micro-clip", { microClipPx: 5, inkTouchesClipEdge: true, lineHeightPx: 20 }, {}, 0],
+    ),
+  );
+  assert.equal(microClip.drc.violations.length, 0);
+  assert.equal(microClip.dfm.needs_review.length, 1);
+  assert.equal(microClip.dfm.needs_review[0].category, "micro-clip");
+});

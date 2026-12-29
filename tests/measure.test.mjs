@@ -516,3 +516,103 @@ test("left-square-row corner-inset excludes full-width header bars with right-al
   assert.equal(dirtyCi.length, 1);
   assert.equal(dirtyCi[0].measurements.cornerInsetDeltaPx, 8);
 });
+test("surface contrast skips tracks whose sample point lies under an opaque floating menu while still catching unoccluded low-contrast tracks", async () => {
+  const cleanBand = await band(`<style>body{background:#111621;color:#eef2f7}</style>
+    <div style="position:relative;width:360px;height:140px;padding:16px">
+      <div style="width:240px;height:5px;border-radius:999px;background:#1f293d;margin-top:40px">
+        <div style="width:100px;height:100%;background:#3b82f6"></div>
+      </div>
+      <div role="menu" style="position:absolute;top:10px;left:220px;width:130px;height:110px;z-index:20;background:#141a27;border:1px solid #2f3b54">Menu</div>
+    </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([cleanBand])).drc.violations.filter(
+      (v) => v.category === "contrast-blend",
+    ),
+    [],
+  );
+
+  const dirtyBand = await band(`<style>body{background:#111621}</style>
+    <div style="padding:16px">
+      <div style="width:240px;height:5px;border-radius:999px;background:#121722">
+        <div style="width:100px;height:100%;background:#3b82f6"></div>
+      </div>
+    </div>`);
+  assert.equal(
+    calibrateSnapshot(buildMeasurementSnapshot([dirtyBand])).drc.violations.filter(
+      (v) => v.category === "contrast-blend",
+    ).length,
+    1,
+  );
+});
+test("equal-height card grid catches a dropped non-button card footer even when partially overlapped by a floating menu, while staying quiet on aligned or variable-paragraph grids", async () => {
+  const dirtyBand = await band(`<style>
+    body{background:#0b0e14;color:#eef2f7;font:12px Arial}
+    .grid{display:grid;grid-template-columns:repeat(3,110px);gap:10px;padding:20px 10px}
+    .card{background:#111621;border:1px solid #232c3f;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:8px;height:140px}
+    .foot{border-top:1px solid #232c3f;padding-top:6px;height:22px}
+  </style>
+  <div role="menu" style="position:absolute;top:10px;left:95px;width:105px;height:180px;z-index:20;background:#141a27">Dropdown</div>
+  <section class="grid">
+    <div class="card"><div style="height:24px">Top A</div><div style="height:36px">Bars</div><div class="foot">Foot A</div></div>
+    <div class="card"><div style="height:40px">Top B<br>wrap</div><div style="height:36px">Bars</div><div class="foot">Foot B</div></div>
+    <div class="card"><div style="height:24px">Top C</div><div style="height:36px">Bars</div><div class="foot">Foot C</div></div>
+  </section>`);
+  const dirtySa = calibrateSnapshot(buildMeasurementSnapshot([dirtyBand])).dfm.needs_review.filter(
+    (r) => r.category === "sibling-alignment",
+  );
+  assert.equal(dirtySa.length, 1, JSON.stringify(dirtySa));
+  assert.equal(dirtySa[0].measurements.siblingDriftPx, 16);
+
+  const cleanBand = await band(`<style>
+    body{background:#0b0e14;color:#eef2f7;font:12px Arial}
+    .grid{display:grid;grid-template-columns:repeat(3,110px);gap:10px;padding:10px}
+    .card{background:#111621;border:1px solid #232c3f;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:8px;height:140px}
+    .foot{margin-top:auto;border-top:1px solid #232c3f;padding-top:6px;height:22px}
+  </style>
+  <section class="grid">
+    <div class="card"><div style="height:24px">Top A</div><div style="height:36px">Bars</div><div class="foot">Foot A</div></div>
+    <div class="card"><div style="height:40px">Top B<br>wrap</div><div style="height:36px">Bars</div><div class="foot">Foot B</div></div>
+    <div class="card"><div style="height:24px">Top C</div><div style="height:36px">Bars</div><div class="foot">Foot C</div></div>
+  </section>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([cleanBand])).dfm.needs_review.filter(
+      (r) => r.category === "sibling-alignment",
+    ),
+    [],
+  );
+});
+test("aria-hidden rotating heading ticker ignores offscreen slides while catching a visible wrapped line clipped by the mask", async () => {
+  const ticker = (width) => `<h1 style="width:${width}px;font:600 18px/22px Arial">
+    <span aria-hidden="true" style="display:block;overflow:hidden;height:22px">
+      <span style="display:block">
+        <span style="display:block;line-height:22px">Create a brand identity today</span>
+        <span style="display:block;line-height:22px">Create a brand identity today</span>
+      </span>
+    </span>
+  </h1>`;
+  const cleanReport = calibrateSnapshot(buildMeasurementSnapshot([await band(ticker(360))]));
+  assert.deepEqual(
+    cleanReport.drc.violations.filter((v) => v.category === "vertical-clipping"),
+    [],
+  );
+
+  const dirtyReport = calibrateSnapshot(buildMeasurementSnapshot([await band(ticker(170))]));
+  const vc = dirtyReport.drc.violations.filter((v) => v.category === "vertical-clipping");
+  assert.equal(vc.length, 1, JSON.stringify(vc));
+  assert.ok(vc[0].measurements.clipPx >= 18);
+});
+test("single-line heading with 30px line-height inside 24px overflow-hidden box routes to drc:vertical-clipping while subtle 2px line-box clip stays dfm:micro-clip", async () => {
+  const severeBand = await band(
+    `<h2 style="height:24px;line-height:30px;overflow:hidden;font-size:20px;font-weight:700">Enterprise Security Compliance</h2>`,
+  );
+  const severeReport = calibrateSnapshot(buildMeasurementSnapshot([severeBand]));
+  assert.equal(severeReport.drc.violations.filter((v) => v.category === "vertical-clipping").length, 1);
+  assert.equal(severeReport.dfm.needs_review.filter((r) => r.category === "micro-clip").length, 0);
+
+  const subtleBand = await band(
+    `<h2 style="height:21px;line-height:24px;overflow:hidden;font-size:20px;font-weight:700">Enterprise Security Compliance</h2>`,
+  );
+  const subtleReport = calibrateSnapshot(buildMeasurementSnapshot([subtleBand]));
+  assert.equal(subtleReport.drc.violations.filter((v) => v.category === "vertical-clipping").length, 0);
+  assert.equal(subtleReport.dfm.needs_review.filter((r) => r.category === "micro-clip").length, 1);
+});

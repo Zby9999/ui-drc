@@ -128,6 +128,7 @@ export async function inspectWithBrowser(browser, request, controller, launchMs 
       loupeOuterTicks: policy?.optical?.loupeOuterTicks,
     };
     let store = await createCropStore(bands, report, mode === "fast" ? opts : { ...opts, noCrops: true });
+    if (mode === "fast") for (const band of bands) delete band.fullPng;
     let cropMs = store.cropMs;
     const usage = { apiCalls: 0, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 };
     if (mode !== "fast") {
