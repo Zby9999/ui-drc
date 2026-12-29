@@ -1,6 +1,6 @@
 {
   "name": "ui-drc",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Rendered-UI Design Rule Check: zero-token pixel caliper & 2x local microscope for coding agents.",
   "type": "module",
   "main": "./src/index.mjs",
@@ -11,7 +11,7 @@
     "ui-drc": "./bin/ui-drc.mjs"
   },
   "scripts": {
-    "test": "node --test --test-concurrency=3 tests/*.test.mjs"
+    "test": "UI_DRC_RECORD_SAMPLES=0 node --test --test-concurrency=3 tests/*.test.mjs"
   },
   "keywords": ["ui", "drc", "design-rule-check", "visual-qa", "caliper", "playwright", "coding-agent", "cli"],
   "license": "MIT",

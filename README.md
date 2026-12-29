@@ -153,11 +153,28 @@ Without an explicit URL, the hook tries the same working directory's last inspec
 
 Successful inspections atomically replace a per-directory `last-inspect.json` in the private runtime directory. Hooks skip edits covered by its timestamp. Only `drc.violations` can request one continuation. A DFM-only scan passes silently. The CLI exits 0 on hook errors and has a five-second watchdog. Use `UI_DRC_DEBUG=1` for skip reasons on stderr or `UI_DRC_DISABLED=1` to disable hooks. Reports, crops and receipts can contain page data and URLs. Avoid credentials in preview URLs.
 
+### Local verifier samples and triage (v1.2.1)
+
+Sampling defaults to off. Enable it for one scan with `ui-drc inspect <url> --record-samples`, or set `{"recordSamples":true}` in `~/.config/ui-drc/config.json`. The default directory is `~/.local/share/ui-drc/samples`. Each setting resolves independently, from lowest to highest priority:
+
+1. User configuration
+2. Project `.ui-drc.json` or the CLI's explicit `--config` file
+3. `UI_DRC_RECORD_SAMPLES=1|0` and `UI_DRC_SAMPLES_DIR`
+4. `--record-samples` and `--samples-dir <dir>`, or SDK `recordSamples` and `samplesDir`
+
+URL, CDP, `auditPage`, sweep and hook scans append one `verifier-sample/v1` row per emitted DRC or DFM finding to `samples.jsonl`. Paths are relative to the sample directory. The ledger rotates at 20 MiB or 20,000 rows. Content-addressed PNGs are separate and retained across rotations. The recorder reuses unmarked 2× crops and extracts up to 512×384 CSS pixels at 1× for context. Off-band findings have null image fields. Recording failures leave the verdict unchanged.
+
+Rows contain numeric and boolean measurements, geometry, category and the first 16 hex digits of SHA-256(hostname). **PNG pixels can contain sensitive text.** Recording is local and independent of `--no-crops`, which controls report artifacts. Set `UI_DRC_RECORD_SAMPLES=0` for private sessions or synthetic benchmarks. The test script disables ambient recording.
+
+Open a sweep's `index.html` and choose **FIX**, **WAIVE (Not useful)** or **BORDERLINE** on a card. Click again to clear. Choices are saved per report in browser storage when available. **Export Labels JSONL** downloads current choices with screen and finding IDs, track, category, selector, label and timestamp. Review selectors before sharing. Labels do not change detection or apply waivers.
+
 ### Shadow mode (`--shadow`) & field telemetry (`ui-drc stats`)
 
 To evaluate `ui-drc` on real daily edits before enabling blocking enforcement, install hooks with `--shadow` (`ui-drc init-hook --target <host> --shadow`), pass `--shadow` to `ui-drc hook`, or set `"hook": { "shadow": true }` in `.ui-drc.json`. Shadow mode runs the same Turn-Boundary Watermark Gate and `fast` local scan and updates `last-inspect.json`, but **never blocks `Stop`** (empty stdout, `exit 0` always) even when `drc.violations` are found.
 
-Every executed hook scan appends one compact privacy-safe JSONL line to `<repo>/.ui-drc/telemetry.jsonl` (auto-gitignored via `.ui-drc/.gitignore`, rotated to stay `<= 5 MB` and `<= 5,000` lines). Telemetry strips URL origins, query strings, hashes, and credentials — recording only the URL `path`, `mode` (`"shadow"` or `"enforce"`), `profile` (`"geometry"`, `"a11y"`, or `"full"`), `outcome`, `drcCategories`, `dfmCategories`, `waivedCount`, `durationMs`, `wouldBlock`, and `ts`.
+Every executed hook scan appends one compact privacy-safe JSONL line to `<repo>/.ui-drc/telemetry.jsonl` (auto-gitignored via `.ui-drc/.gitignore`, rotated to stay `<= 5 MB` and `<= 5,000` lines). Telemetry strips URL origins, query strings, hashes, and credentials — recording only the URL `path`, `mode` (`"shadow"` or `"enforce"`), `profile` (`"geometry"`, `"a11y"`, or `"full"`), `outcome`, `drcCategories`, `dfmCategories`, `waivedCount`, `durationMs`, `wouldBlock`, `findingFingerprints`, and `ts`.
+
+Each fingerprint is the first 12 hex digits of SHA-256(path|track|category|selector). `resolution` compares consecutive scans of the same path up to 24 hours apart. A missing fingerprint counts as resolved, a repeated one as persisted. `implicitFixRate` is resolved divided by both counts combined (zero without comparisons). Older rows without fingerprints break the comparison. Selector or content changes can also make findings disappear.
 
 Summarize local rollout telemetry with zero third-party imports (`< 40ms`):
 

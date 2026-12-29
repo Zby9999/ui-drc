@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -243,11 +244,13 @@ export function renderSweepHtml(portableData) {
     flex: 1; font: 400 12px/1.35 var(--mono); color: #7dd3fc;
     overflow-x: auto; white-space: nowrap;
   }
-  .copy-selector-btn {
+  .copy-selector-btn, .label-btn {
     flex-shrink: 0; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
     border-radius: 5px; padding: 3px 8px; font: 600 11px/1.3 var(--sans); cursor: pointer;
   }
-  .copy-selector-btn:hover { border-color: var(--accent); }
+  .triage .label-btn { border-radius: 999px; }
+  .label-btn[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
+  .copy-selector-btn:hover, .label-btn:hover { border-color: var(--accent); }
   .telemetry { display: flex; flex-wrap: wrap; gap: 6px; }
   .metric-pill {
     padding: 2px 7px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--border);
@@ -387,6 +390,41 @@ export function renderSweepHtml(portableData) {
       done();
     }
 
+    const labelKey = "ui-drc:labels:" + "${createHash("sha256").update(embeddedJson).digest("hex")}";
+    let labels = new Map();
+    try { labels = new Map(JSON.parse(localStorage.getItem(labelKey) || "[]")); }
+    catch { /* Storage can be unavailable on file://. Keep in-memory export usable. */ }
+
+    function triage(item, track, selector) {
+      const screenId = state.selectedId;
+      const key = JSON.stringify([screenId, track, item.id]);
+      const group = el("div", { class: "telemetry triage", role: "group", "aria-label": "Triage" });
+      for (const label of ["FIX", "WAIVE", "BORDERLINE"]) {
+        group.appendChild(el("button", {
+          type: "button", class: "label-btn", "data-label": label,
+          text: label === "WAIVE" ? "WAIVE (Not useful)" : label,
+          "aria-pressed": String(labels.get(key)?.label === label),
+          onclick: (ev) => {
+            ev.stopPropagation();
+            if (labels.get(key)?.label === label) labels.delete(key);
+            else labels.set(key, { screenId, findingId: item.id, track, category: item.category, selector, label, ts: Date.now() });
+            for (const btn of group.children)
+              btn.setAttribute("aria-pressed", String(btn.dataset.label === labels.get(key)?.label));
+            try { localStorage.setItem(labelKey, JSON.stringify([...labels])); }
+            catch { /* Export still works in this tab. */ }
+          },
+        }));
+      }
+      return group;
+    }
+
+    function exportLabels() {
+      const lines = Array.from(labels.values(), row => JSON.stringify(row) + "\\n");
+      const link = el("a", { download: "labels.jsonl", href: URL.createObjectURL(new Blob(lines, { type: "application/x-ndjson" })) });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+
     function renderKpiBar() {
       const bar = document.getElementById("kpi-bar");
       bar.replaceChildren();
@@ -414,6 +452,7 @@ export function renderSweepHtml(portableData) {
           kpi("LLM Cost", tokens + " tokens", "tokens"),
         ]),
       );
+      bar.appendChild(el("button", { type: "button", class: "label-btn", text: "Export Labels JSONL", onclick: exportLabels }));
     }
 
     function filteredScreens() {
@@ -582,6 +621,7 @@ export function renderSweepHtml(portableData) {
             el("code", { class: "selector-code", text: selector }),
             copyBtn,
           ]),
+          triage(item, kind, selector),
           telemetry.length
             ? el(
                 "div",

@@ -5,12 +5,13 @@ const help = `ui-drc inspect <url> | --url <url> | --cdp <endpoint>
   [--viewport WxH] [--selector <css> | --full-page] [--mode fast|escalate|full]
   [--profile geometry|a11y|full]  (default: geometry = layout/geometry rules + APCA |Lc| < 10 & WCAG < 1.85 invisible-text circuit breaker)
   [--config <path>] [--dump-snapshot <path>] [--no-crops] [--out-dir <dir>]
-  [--no-daemon] [--json]
+  [--record-samples] [--samples-dir <dir>] [--no-daemon] [--json]
 ui-drc sweep [<originUrl>] [--urls <u1,u2,...> | --urls-file <file>]
   [--max-pages <N>] [--max-per-template <N>] [--concurrency <1..12>]
   [--viewports <WxH,...> | --viewport <WxH>] [--profile geometry|a11y|full]
   [--include <glob>] [--exclude <glob>] [--storage-state <path>]
   [--html <dir>] [--out-dir <dir>] [--save-all-shots] [--no-crops]
+  [--record-samples] [--samples-dir <dir>]
   [--full-page] [--config <path>] [--budget-ms <ms>] [--json]
 ui-drc daemon start|stop|status
 ui-drc init-hook [--target agy|codex|claude|pi|all] [--dir <dir>] [--shadow] [--dry-run] [--remove]
@@ -45,6 +46,8 @@ Options:
   --save-all-shots            Also save full viewport PNGs for clean screens
   --no-crops                  Skip writing crop/screenshot PNGs to disk
   --full-page                 Inspect full scrollable document height
+  --record-samples            Save verifier samples locally (off by default)
+  --samples-dir <dir>         Override local sample directory
   --config <path>             Path to .ui-drc.json policy/waivers config
   --budget-ms <ms>            Per-screen inspection budget in ms (default: 15000)
   --json                      Emit JSON summary to stdout (default)`;
@@ -64,6 +67,10 @@ if (!command || command === "--help" || (command !== "hook" && args.includes("--
 }
 const str = { type: "string" },
   flag = { type: "boolean" };
+const sampleFlags = { "record-samples": flag, "samples-dir": str };
+const sampling = (v, sampleConfig) => ({
+  recordSamples: v["record-samples"], samplesDir: v["samples-dir"], sampleConfig,
+});
 async function main() {
   const [{ parseArgs }, { readFileSync }, { resolve }] = await Promise.all([
     import("node:util"),
@@ -71,7 +78,7 @@ async function main() {
     import("node:path"),
   ]);
   if (command === "hook") {
-    const { values } = parseArgs({ args, options: { host: str, event: str, shadow: flag } });
+    const { values } = parseArgs({ args, options: { host: str, event: str, shadow: flag, ...sampleFlags } });
     let input = "";
     for await (const chunk of process.stdin.setEncoding("utf8")) {
       input += chunk;
@@ -80,7 +87,7 @@ async function main() {
     const payload = JSON.parse(input);
     if (values.host === "agy" && values.event === "turn-start" && payload.invocationNum !== 0) return;
     const { evaluateStopHook } = await import("../src/hooks.mjs");
-    return evaluateStopHook({ ...values, payload });
+    return evaluateStopHook({ ...values, ...sampling(values), payload });
   }
   if (command === "init-hook") {
     const { initHooks } = await import("../src/hook-install.mjs");
@@ -134,6 +141,7 @@ async function main() {
         "save-all-shots": flag,
         "no-crops": flag,
         "full-page": flag,
+        ...sampleFlags,
         config: str,
         "budget-ms": str,
         json: flag,
@@ -152,6 +160,7 @@ async function main() {
     const profile = v.profile ?? config.profile;
     if (profile !== undefined && !PROFILES.includes(profile)) throw Error("Invalid profile");
     return sweepSite(positionals[0], {
+      ...sampling(v, config),
       urls: v.urls,
       urlsFile: v["urls-file"],
       maxPages: v["max-pages"] !== undefined ? Number(v["max-pages"]) : undefined,
@@ -186,6 +195,7 @@ async function main() {
       selector: str,
       mode: str,
       profile: str,
+      ...sampleFlags,
       config: str,
       "out-dir": str,
       "dump-snapshot": str,
@@ -209,6 +219,7 @@ async function main() {
   if (v.cdp) {
     const { inspectCdp } = await import("../src/index.mjs");
     return inspectCdp(v.cdp, {
+      ...sampling(v, config),
       url: v.url ?? positionals[0],
       tabUrl: v["tab-url"],
       allowRemoteCdp: v["allow-remote-cdp"],
@@ -227,6 +238,7 @@ async function main() {
   if (v["no-daemon"]) (await import("node:v8")).setFlagsFromString("--optimize-for-size");
   const { inspectUrl } = await import("../src/index.mjs");
   return inspectUrl(v.url ?? positionals[0], {
+    ...sampling(v, config),
     viewport: v.viewport,
     mode: v.mode,
     profile,

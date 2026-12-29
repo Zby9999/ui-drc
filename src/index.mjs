@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { sampleOptions } from "./config.mjs";
 import { PROFILES } from "./calibrate.mjs";
 
 export async function sweepSite(originUrl, options) {
@@ -156,6 +157,7 @@ export async function inspectCdp(endpoint, options = {}) {
     const connectMs = performance.now() - connectStart;
     const response = await auditPage(page, {
       ...options,
+      cdpScan: true,
       url: page.url(),
       mode,
       profile,
@@ -236,7 +238,7 @@ export async function auditPage(page, options = {}) {
       loupeOuterTicks: policy?.optical?.loupeOuterTicks,
     };
     let store = await createCropStore(bands, report, mode === "fast" ? cropOpts : { ...cropOpts, noCrops: true });
-    if (mode === "fast") for (const band of bands) delete band.fullPng;
+
     let cropMs = store.cropMs;
     const usage = { apiCalls: 0, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 };
     if (mode !== "fast") {
@@ -262,6 +264,20 @@ export async function auditPage(page, options = {}) {
       const path = store.getDrcCrop(item.id)?.cropPath;
       if (path) item.cropPath = path;
     }
+    if (report.drc.violations.length || report.dfm.needs_review.length) {
+      try {
+        const sampling = options.sampling ?? sampleOptions(options);
+        if (sampling.recordSamples) {
+          const { recordSamples } = await import("./samples.mjs");
+          const source = options.hookScan ? "hook" : options.cdpScan ? "cdp" :
+            options.sweepScan ? "sweep" : options.attached === false ? "inspect" : "auditPage";
+          await recordSamples({ dir: sampling.samplesDir, source, profile, url, viewport, bands, snapshot, report, store });
+        }
+      } catch {
+        // Optional local evidence must never change the inspection verdict.
+      }
+    }
+    for (const band of bands) delete band.fullPng;
     const { pngBuffer, ...strip } = store.loupeStrip ?? {};
     const launchMs = options.launchMs ?? 0;
     const navMs = options.navMs ?? 0;
@@ -293,6 +309,8 @@ export async function inspectUrl(url, options = {}) {
   const dumpPath = options.dumpSnapshotPath ?? options.dumpSnapshot;
   const request = {
     ...options,
+    sampling: sampleOptions(options),
+    sampleConfig: undefined,
     url,
     viewport,
     mode,

@@ -96,6 +96,12 @@ Verify JSON/TS templates render cleanly for `agy`, `claude`, `codex`, and `pi` w
 - Empty selector: `node bin/ui-drc.mjs inspect <url> --selector ""` -> note current behavior (treated as unset; check if changed).
 - Malformed hook stdin: `echo '{bad' | node bin/ui-drc.mjs hook --host agy --event stop` -> fail-open exit `0`, empty stdout.
 
+### 7. Passive samples and labels (v1.2.1)
+
+Use an isolated `UI_DRC_RUNTIME_DIR`. For routine checks redirect `UI_DRC_SAMPLES_DIR` to a private temporary directory. To verify actual user defaults, inventory the configured pool first, unset both sampling environment variables and omit CLI recording flags. Run the same dirty inspect twice. Check row counts, SHA-256 filenames, unchanged mtimes, 2× crop identity, 1× context dimensions and absence of sentinel copy, selectors, cookie and query values in JSONL. Pass a regular file as `--samples-dir` and confirm the same verdict.
+
+In a temporary Git repo, send agy turn-start before each edit, then stop with `--shadow` after each edit. Use one conversation, distinct turn IDs, invocationNum 0 and terminationReason NO_TOOL_CALL. Change dirty to clean and check `stats --dir <repo> --json` for resolved > 0 and implicitFixRate 1. In Chromium open the sweep report via file://, click all three labels across both tracks, reload, download Export Labels JSONL and inspect the actual rows and console. Remove only probe records and unshared probe images.
+
 ## Cleanup
 
 Always run `node bin/ui-drc.mjs daemon stop`, close the temp HTTP server, and remove `$TMP_DIR`.

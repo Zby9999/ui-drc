@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -59,7 +58,7 @@ function ensureGitignored(dir) {
 }
 
 function atomicWriteText(file, content) {
-  const tmp = file + "." + randomUUID();
+  const tmp = file + "." + crypto.randomUUID();
   try {
     writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
     renameSync(tmp, file);
@@ -106,6 +105,11 @@ export function appendTelemetry(repoDir, entry, options = {}) {
     durationMs: Number.isFinite(entry?.durationMs) ? Math.max(0, Math.round(entry.durationMs)) : 0,
     wouldBlock: Boolean(entry?.wouldBlock),
   };
+  if (Array.isArray(entry.findingFingerprints)) {
+    record.findingFingerprints = [...new Set(entry.findingFingerprints.filter(
+      value => typeof value === "string" && /^[a-f0-9]{12}$/.test(value),
+    ))];
+  }
   appendFileSync(file, JSON.stringify(record) + "\n", { encoding: "utf8", mode: 0o600 });
   if (statSync(file).size > maxBytes || statSync(file).size > maxLines * MIN_BYTES_PER_TELEMETRY_LINE) {
     rotateIfNeeded(file, maxLines, maxBytes);
@@ -186,7 +190,21 @@ export function computeStats({ dir = process.cwd(), days, now = Date.now() } = {
   const profileCounts = Object.create(null);
   const durations = [];
 
+  const previous = new Map();
+  let resolved = 0, persisted = 0;
   for (const row of entries) {
+    const ts = parseTimestamp(row.ts);
+    const prior = previous.get(row.path);
+    if (ts !== null && Array.isArray(row.findingFingerprints)) {
+      const ids = new Set(row.findingFingerprints);
+      if (prior && ts >= prior.ts && ts - prior.ts <= 86_400_000) {
+        for (const id of prior.ids) {
+          if (ids.has(id)) persisted++;
+          else resolved++;
+        }
+      }
+      previous.set(row.path, { ts, ids });
+    } else previous.delete(row.path);
     if (row.mode === "shadow") shadowScans++;
     else enforceScans++;
     const prof = PROFILES.includes(row.profile) ? row.profile : "unknown";
@@ -278,6 +296,7 @@ export function computeStats({ dir = process.cwd(), days, now = Date.now() } = {
     drcByRule,
     dfmByRule,
     byProfile,
+    resolution: { resolved, persisted, implicitFixRate: resolved / (resolved + persisted || 1) },
     latencyMs,
     readiness,
   };
@@ -291,6 +310,7 @@ export function formatStatsText(stats) {
     `  Total UI turns scanned: ${stats.totalScans} (shadow: ${stats.shadowScans}, enforce: ${stats.enforceScans})`,
     `  Shadow wouldBlock:    ${stats.wouldBlock}/${stats.shadowScans} (${pct(stats.wouldBlockRate)})`,
     `  Enforce blocked:      ${stats.blocked}/${stats.enforceScans}`,
+    `  Implicit fix rate:    ${pct(stats.resolution.implicitFixRate)} (${stats.resolution.resolved} resolved, ${stats.resolution.persisted} persisted)`,
     `  Waivers recorded:     ${stats.waivedTotal}`,
     `  Hook latency (ms):    p50=${stats.latencyMs.p50}ms  p95=${stats.latencyMs.p95}ms`,
     `  Readiness:            ${stats.readiness.status} — ${stats.readiness.reason}`,

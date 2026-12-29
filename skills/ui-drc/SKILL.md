@@ -32,9 +32,15 @@ When design intent is established, scope a waiver to one rule on one element. Us
 
 Recheck and confirm only the intended item moved to `waived`. Never use wildcard rules or page-wide selectors to silence findings.
 
+## Local evidence (v1.2.1)
+
+Check `~/.config/ui-drc/config.json` and project `.ui-drc.json` for `recordSamples` and `samplesDir`. Environment overrides (`UI_DRC_RECORD_SAMPLES=0|1`, `UI_DRC_SAMPLES_DIR`) precede explicit CLI options (`--record-samples`, `--samples-dir`) in ascending priority. Sampling defaults off. When enabled, even `--no-crops` scans can save 2× and 1× PNGs with readable UI text. Disable sampling for synthetic fixtures or sensitive screens. Keep the pool private.
+
+Use the sweep card buttons to mark FIX, WAIVE or BORDERLINE and Export Labels JSONL to save choices including selectors. Treat `stats --json` → `resolution.implicitFixRate` as a proxy for disappearance within 24 hours on the same path. Confirm fixes visually.
+
 ## Dark launch (`--shadow`) & field telemetry (`ui-drc stats`)
 
-When rolling out Stop Hooks in a new repository, start in non-blocking shadow mode (`ui-drc init-hook --target <host> --shadow` or `"hook": { "shadow": true }` in `.ui-drc.json`). Shadow mode runs the same Turn-Boundary Watermark Gate and `fast` local scan and updates `last-inspect.json`, but never blocks `Stop` (empty stdout, `exit 0`) and logs a privacy-safe summary (URL `path` and `profile` only, no HTML/query/hash/tokens) to `<repo>/.ui-drc/telemetry.jsonl`. Review rollout readiness and `byProfile` counts at any time with `ui-drc stats [--days 7] [--json]` before switching to blocking enforcement (`ui-drc init-hook --target <host>`).
+When rolling out Stop Hooks in a new repository, start in non-blocking shadow mode (`ui-drc init-hook --target <host> --shadow` or `"hook": { "shadow": true }` in `.ui-drc.json`). Shadow mode runs the same Turn-Boundary Watermark Gate and `fast` local scan and updates `last-inspect.json`, but never blocks `Stop` (empty stdout, `exit 0`) and logs a privacy-safe summary (URL `path`, `profile`, counts and hashed finding fingerprints, no HTML/query/hash/tokens) to `<repo>/.ui-drc/telemetry.jsonl`. Review rollout readiness and `byProfile` counts at any time with `ui-drc stats [--days 7] [--json]` before switching to blocking enforcement (`ui-drc init-hook --target <host>`).
 
 ## Optional System-2 review
 

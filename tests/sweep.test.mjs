@@ -565,6 +565,13 @@ test("CLI sweep auto-discovery collapses /blog/post-1..6 to <= 2, skips /logout 
   assert.ok((await page.locator(".bbox-drc").count()) >= 1);
   assert.ok((await page.locator(".crop-img").count()) >= 1);
   assert.ok((await page.locator(".copy-selector-btn").count()) >= 1);
+  const card = page.locator(".finding-card.drc").first();
+  assert.equal(await card.getByRole("button", { name: "FIX", exact: true }).count(), 1);
+  await card.getByText("FIX", { exact: true }).click();
+  await card.getByText("WAIVE (Not useful)", { exact: true }).click();
+  await page.reload();
+  await page.click('[data-filter="drc"]');
+  assert.equal(await card.locator('[aria-pressed="true"]').innerText(), "WAIVE (Not useful)");
   await page.uncheck("#toggle-drc");
   assert.equal(await page.locator(".bbox-drc:visible").count(), 0);
 
@@ -573,6 +580,13 @@ test("CLI sweep auto-discovery collapses /blog/post-1..6 to <= 2, skips /logout 
   await page.locator(".screen-item").first().click();
   assert.ok((await page.locator(".bbox-dfm").count()) >= 1);
   assert.ok((await page.locator(".loupe-img").count()) >= 1);
+  await page.locator(".finding-card.dfm").first().getByText("BORDERLINE", { exact: true }).click();
+  const download = page.waitForEvent("download");
+  await page.getByText("Export Labels JSONL").click();
+  const labels = readFileSync(await (await download).path(), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(labels.map(r => [r.track, r.label]), [["drc", "WAIVE"], ["dfm", "BORDERLINE"]]);
+  assert.deepEqual(Object.keys(labels[0]).sort(), ["category", "findingId", "label", "screenId", "selector", "track", "ts"]);
+  assert.deepEqual(pageErrors, []);
   await page.uncheck("#toggle-dfm");
   assert.equal(await page.locator(".bbox-dfm:visible").count(), 0);
 

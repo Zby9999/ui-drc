@@ -1,3 +1,4 @@
+import { sampleOptions } from "./config.mjs";
 import { readFileSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { posix, relative, resolve, sep } from "node:path";
@@ -547,6 +548,7 @@ export async function sweepSite(originUrl, options = {}) {
   const maxPerTemplate = parsePositiveInt(options.maxPerTemplate, 2, "max-per-template");
   const rawConcurrency = parsePositiveInt(options.concurrency, 6, "concurrency");
   const concurrency = Math.max(1, Math.min(12, rawConcurrency));
+  const sampling = sampleOptions(options);
   const perScreenBudgetMs = parsePositiveInt(options.budgetMs, 15000, "budget-ms");
   const viewports = parseViewports(options);
   const includeGlobs = normalizeGlobList(options.include);
@@ -708,6 +710,8 @@ export async function sweepSite(originUrl, options = {}) {
             const navMs = performance.now() - navStart;
             const cropDir = cropsRoot ? resolve(cropsRoot, task.id) : undefined;
             const report = await auditPage(page, {
+              sampling,
+              sweepScan: true,
               url: task.sanitizedUrl,
               viewport: task.viewport,
               mode: "fast",

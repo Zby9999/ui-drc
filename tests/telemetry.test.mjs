@@ -304,3 +304,14 @@ test("appendTelemetry persists valid profile and computeStats / CLI stats --json
   assert.match(text, /a11y=1/);
   assert.match(text, /full=1/);
 });
+
+test("implicit fixes compare only adjacent fingerprinted scans per path within 24h", t => {
+  const dir = mkdtempSync(join(tmpdir(), "ui-drc-resolution-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const a = "123456789abc", b = "abcdef012345";
+  for (const [ts, path, findingFingerprints] of [
+    [1, "/a?x", [a, a, b]], [2, "/b", []], [3, "/a", [b]], [4, "/a"],
+    [5, "/a", []], [6, "/b", [a]], [86400007, "/b", []],
+  ]) appendTelemetry(dir, { ts, path, findingFingerprints });
+  assert.deepEqual(computeStats({ dir }).resolution, { resolved: 1, persisted: 1, implicitFixRate: 0.5 });
+});

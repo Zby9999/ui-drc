@@ -53,7 +53,7 @@ function watermark(root, hook, files) {
   return result;
 }
 
-export async function evaluateStopHook({ host = "generic", event = "stop", shadow = false, payload: p }) {
+export async function evaluateStopHook({ host = "generic", event = "stop", shadow = false, recordSamples, samplesDir, payload: p }) {
   try {
     if (!["agy", "claude", "codex", "generic"].includes(host) || !["turn-start", "stop"].includes(event))
       return;
@@ -74,7 +74,7 @@ export async function evaluateStopHook({ host = "generic", event = "stop", shado
     const release = acquire(file + ".lock");
     if (!release) return skip("concurrent_lock_busy");
     try {
-      return await gate({ host, event, shadow: Boolean(shadow), p, cwd, file });
+      return await gate({ host, event, shadow: Boolean(shadow), p, cwd, file, recordSamples, samplesDir });
     } finally {
       release();
     }
@@ -84,7 +84,7 @@ export async function evaluateStopHook({ host = "generic", event = "stop", shado
   }
 }
 
-async function gate({ host, event, shadow, p, cwd, file }) {
+async function gate({ host, event, shadow, p, cwd, file, recordSamples, samplesDir }) {
   const state = readJson(file, {});
   const started = Date.now();
   const startedPerf = performance.now();
@@ -146,6 +146,9 @@ async function gate({ host, event, shadow, p, cwd, file }) {
   const report = await inspectUrl(url, {
     cwd,
     hookScan: true,
+    sampleConfig: config,
+    recordSamples,
+    samplesDir,
     mode: "fast",
     profile,
     useDaemon: hook.useDaemon !== false,
@@ -160,7 +163,11 @@ async function gate({ host, event, shadow, p, cwd, file }) {
   const dfmCategories = report.dfm.needs_review.map((v) => v.category);
   const hasDrc = drcCategories.length > 0;
   try {
-    const { appendTelemetry } = await import("./telemetry.mjs");
+    const { appendTelemetry, sanitizeUrlPath } = await import("./telemetry.mjs");
+    const path = sanitizeUrlPath(report.url);
+    const fingerprints = (track, items) => items.map(item =>
+      hash([path, track, item.category, item.geometry?.selector ?? ""].join("|")).slice(0, 12),
+    );
     appendTelemetry(root, {
       ts: Date.now(),
       url: report.url,
@@ -173,6 +180,10 @@ async function gate({ host, event, shadow, p, cwd, file }) {
         : dfmCategories.length > 0
           ? "dfm_only"
           : "clean",
+      findingFingerprints: [
+        ...fingerprints("drc", report.drc.violations),
+        ...fingerprints("dfm", report.dfm.needs_review),
+      ],
       drcCategories,
       dfmCategories,
       waivedCount: report.waived?.length ?? 0,
