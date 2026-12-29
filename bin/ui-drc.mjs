@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 
 const help = `ui-drc inspect <url> | --url <url>
   [--viewport WxH] [--selector <css> | --full-page] [--mode fast|escalate|full]
+  [--profile geometry|a11y|full]
   [--config <path>] [--dump-snapshot <path>] [--no-crops] [--out-dir <dir>]
   [--no-daemon] [--json]
 ui-drc daemon start|stop|status
@@ -50,6 +51,7 @@ async function main() {
       viewport: str,
       selector: str,
       mode: str,
+      profile: str,
       config: str,
       "out-dir": str,
       "dump-snapshot": str,
@@ -70,6 +72,7 @@ async function main() {
   return inspectUrl(v.url ?? positionals[0], {
     viewport: v.viewport,
     mode: v.mode,
+    profile: v.profile ?? config.profile,
     selector: v.selector,
     fullPage: v["full-page"],
     noCrops: v["no-crops"],

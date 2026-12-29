@@ -38,10 +38,12 @@ const card = (contrastRatio, labelMaxContrastRatio = 5) => [
 ];
 const text = (contrastRatio) => ["contrast-blend", { kind: "text", contrastRatio }];
 const ids = (items) => items.map((i) => i.sourceMeasurementId);
-test("locked defaults separate readable cards and severe text from nonblocking review", () => {
+test("locked defaults separate geometry-first circuit breaker from opt-in a11y/full contrast audits", () => {
+  assert.equal(DEFAULT_POLICY.profile, "geometry");
   assert.deepEqual(DEFAULT_POLICY.optical, { ruler: "hybrid", wHostFloor: 0.22, loupeOuterTicks: false });
   assert.equal(DEFAULT_POLICY.drc.cardBorderMinContrast, 1.07);
   assert.equal(DEFAULT_POLICY.drc.textMinContrast, 1.85);
+  assert.equal(DEFAULT_POLICY.drc.geometryTextMinContrast, 1.4);
   assert.deepEqual(DEFAULT_POLICY.dfm, { maxReviewItems: 3, maxLoupeTokens: 300 });
   const input = snapshot(
     card(1.06),
@@ -51,16 +53,42 @@ test("locked defaults separate readable cards and severe text from nonblocking r
     card(1.01, 1.2),
     text(1.84),
     text(1.85),
+    text(1.32),
   );
   const before = structuredClone(input);
-  const r = calibrateSnapshot(input);
+  // Default geometry profile: strips card/track/hierarchy contrast, keeps ONLY <1.40 theme-collapse circuit breaker.
+  const g = calibrateSnapshot(input);
+  assert.equal(g.schemaVersion, 2);
+  assert.deepEqual(ids(g.drc.violations), ["b0:m7"]);
+  assert.deepEqual(ids(g.dfm.needs_review), []);
+  assert.deepEqual(input, before);
+  assert.equal(JSON.stringify(g), JSON.stringify(calibrateSnapshot(JSON.parse(JSON.stringify(input)))));
+
+  // Full profile: keeps complete card/track/text contrast thresholds.
+  const r = calibrateSnapshot(input, { profile: "full" });
   assert.equal(r.schemaVersion, 2);
   assert.ok(r.hasViolations && r.hasReviewItems);
-  assert.deepEqual(ids(r.drc.violations), ["b0:m0", "b0:m5"]);
+  assert.deepEqual(ids(r.drc.violations), ["b0:m0", "b0:m5", "b0:m7"]);
   assert.deepEqual(ids(r.dfm.needs_review), ["b0:m1", "b0:m2"]);
   assert.ok(r.drc.violations.every((x) => x.summary && x.suggestedFix));
-  assert.deepEqual(input, before);
-  assert.equal(JSON.stringify(r), JSON.stringify(calibrateSnapshot(JSON.parse(JSON.stringify(input)))));
+
+  // A11y profile: enables full contrast rules while silencing geometry-only rules.
+  const mixed = snapshot(
+    card(1.06),
+    text(1.84),
+    ["contrast-blend", { kind: "text", contrastRatio: 2.7 }, { isControlOrHeading: true }],
+    ["overlay-contrast", { contrastRatio: 1.2 }, { isControlOrHeading: true }],
+    ["overlay-contrast", { contrastRatio: 2.2 }, { isControlOrPill: true }],
+    ["layout-overlap", { kind: "flex-adjacent", overlapPx: 5 }],
+    ["sibling-alignment", { siblingDriftPx: 9 }],
+  );
+  const geomMixed = calibrateSnapshot(mixed, { profile: "geometry" });
+  assert.deepEqual(ids(geomMixed.drc.violations), ["b0:m3", "b0:m5"]);
+  assert.deepEqual(ids(geomMixed.dfm.needs_review), ["b0:m6"]);
+  const a11yMixed = calibrateSnapshot(mixed, { profile: "a11y" });
+  assert.deepEqual(ids(a11yMixed.drc.violations), ["b0:m0", "b0:m1", "b0:m3"]);
+  assert.deepEqual(ids(a11yMixed.dfm.needs_review), ["b0:m4", "b0:m2"]);
+  assert.throws(() => calibrateSnapshot(input, { profile: "unknown" }), /Invalid profile/);
 });
 const overlap = ["layout-overlap", { kind: "flex-adjacent", overlapPx: 5 }];
 const intrusion = ["intrusion-collision", { clearancePx: 1, asymmetryPx: 10 }];
@@ -141,11 +169,11 @@ test("craft stays neutral, ranked, diverse and nonblocking", () => {
     ["overlay-contrast", { contrastRatio: 2.5 }, { isControlOrPill: true }],
     ["layout-overlap", { kind: "avatar-glyph-encroachment", glyphEncroachmentPx: 2 }],
   ]) {
-    const r = calibrateSnapshot(snapshot(row));
+    const r = calibrateSnapshot(snapshot(row), { profile: "full" });
     assert.ok(!r.hasViolations && r.hasReviewItems, row[0]);
     assert.doesNotMatch(r.dfm.needs_review[0].observation, /fix|check|should|ignore|adjust/i);
   }
-  const r = calibrateSnapshot(snapshot(drift(4), drift(-10), drift(9), card(1.09), drift(5)));
+  const r = calibrateSnapshot(snapshot(drift(4), drift(-10), drift(9), card(1.09), drift(5)), { profile: "full" });
   assert.deepEqual(ids(r.dfm.needs_review), ["b0:m1", "b0:m2", "b0:m3"]);
   assert.deepEqual(
     r.dfm.needs_review.map((x) => x.loupeIndex),
@@ -161,7 +189,7 @@ test("explicit waivers settle before ranking and reject broad or unauditable sco
     drift(4),
     card(1.1),
   );
-  const r = calibrateSnapshot(input, {}, [w]);
+  const r = calibrateSnapshot(input, { profile: "full" }, [w]);
   assert.deepEqual(
     r.waived.map((x) => [x.id, x.waiverSource, x.reason]),
     [
@@ -170,7 +198,7 @@ test("explicit waivers settle before ranking and reject broad or unauditable sco
     ],
   );
   assert.deepEqual(ids(r.dfm.needs_review), ["b0:m2", "b0:m3", "b0:m4"]);
-  assert.equal(calibrateSnapshot(input, {}, [{ ...w, route: "/other" }]).waived.length, 1);
+  assert.equal(calibrateSnapshot(input, { profile: "full" }, [{ ...w, route: "/other" }]).waived.length, 1);
   for (const bad of [
     { selector: " HTML " },
     { selector: "body" },
@@ -326,6 +354,7 @@ test("overlay-contrast ignores near-3:1 glass pills, text-text catches 3px headi
       ["overlay-contrast", { contrastRatio: 1.71 }, { isControlOrHeading: true }],
       ["layout-overlap", { kind: "text-text", overlapPx: 3, overlapXPx: 53.36, overlapYPx: 3, overlapYRatio: 0.188 }],
     ),
+    { profile: "full" },
   );
   assert.equal(dirty.dfm.needs_review.length, 2);
 });
@@ -385,22 +414,25 @@ test("vertical-clipping synchronizes measurements.clipPx with calibrated effClip
   assert.equal(dfmReport.dfm.needs_review[0].delta, "4px");
   assert.equal(dfmReport.dfm.needs_review[0].observation, "Text extends past the vertical clip by 4px.");
 });
-test("progress track contrast aligns with card borders: <1.07 blocks DRC, 1.07-1.10 routes to DFM, >1.10 stays quiet", () => {
+test("progress track contrast aligns with card borders in full/a11y profile and stays quiet in default geometry profile", () => {
   assert.equal(DEFAULT_POLICY.drc.trackMinContrast, 1.07);
   const track = (contrastRatio) => ["contrast-blend", { kind: "surface", surfaceKind: "track", contrastRatio }];
-  const r = calibrateSnapshot(
-    snapshot(track(1.018), track(1.069), track(1.07), track(1.096), track(1.1), track(1.11)),
-  );
+  const snap = snapshot(track(1.018), track(1.069), track(1.07), track(1.096), track(1.1), track(1.11));
+  const geom = calibrateSnapshot(snap);
+  assert.equal(geom.hasViolations, false);
+  assert.equal(geom.hasReviewItems, false);
+
+  const r = calibrateSnapshot(snap, { profile: "full" });
   assert.deepEqual(ids(r.drc.violations), ["b0:m0", "b0:m1"]);
   assert.deepEqual(ids(r.dfm.needs_review), ["b0:m2", "b0:m3"]);
   assert.ok(r.dfm.needs_review.every((x) => !/fix|check|should|increase/i.test(x.observation)));
 
-  const subtle = calibrateSnapshot(snapshot(track(1.096)));
+  const subtle = calibrateSnapshot(snapshot(track(1.096)), { profile: "a11y" });
   assert.equal(subtle.hasViolations, false);
   assert.equal(subtle.hasReviewItems, true);
   assert.equal(subtle.dfm.needs_review[0].observation, "Track contrast measures 1.096:1.");
 
-  const overridden = calibrateSnapshot(snapshot(track(1.06)), { drc: { trackMinContrast: 1.05 } });
+  const overridden = calibrateSnapshot(snapshot(track(1.06)), { profile: "full", drc: { trackMinContrast: 1.05 } });
   assert.equal(overridden.hasViolations, false);
   assert.equal(overridden.hasReviewItems, true);
 });
@@ -447,8 +479,8 @@ test("diffCalibration aligns findings by (category, selector, quantized docBbox)
     ["vertical-clipping", { clipPx: 8 }],
     ["sibling-alignment", { siblingDriftPx: 9 }],
   );
-  const baseReport = calibrateSnapshot(baseSnap, { drc: { trackMinContrast: 1.1 } });
-  const candReport = calibrateSnapshot(baseSnap);
+  const baseReport = calibrateSnapshot(baseSnap, { profile: "full", drc: { trackMinContrast: 1.1 } });
+  const candReport = calibrateSnapshot(baseSnap, { profile: "full" });
   const baseCopy = structuredClone(baseReport);
   const candCopy = structuredClone(candReport);
 
@@ -594,4 +626,135 @@ test("media-object-balance flags sunken rows in default DFM only, supports previ
   );
   assert.equal(peerOnly.hasViolations, false);
   assert.deepEqual(ids(peerOnly.dfm.needs_review), ["b0:m0"]);
+});
+test("scroll-above-top history, scrollable viewport-root modals, masked carousels, and viewport-bottom fold cuts stay quiet while real clips stay caught", () => {
+  const snap = {
+    schemaVersion: 1,
+    meta: { url: "https://example.test/app", viewport: { width: 1280, height: 800 } },
+    measurements: [
+      // m0: scrolled completely above viewport top (y = -49) inside scroll history -> silent
+      {
+        measurementId: "b0:m0",
+        category: "vertical-clipping",
+        metrics: { clipPx: 110, topClipPx: 110, bottomClipPx: -818, lineHeightPx: 22, containerHeightPx: 726, scrollHeightPx: 726 },
+        flags: { clippedFullLine: true },
+        geometry: { bandIndex: 0, selector: "#hist", captureBox: { x: 1000, y: -49, width: 200, height: 18 }, parentCaptureBox: { x: 960, y: 61, width: 320, height: 726 }, viewportBbox: { x: 1000, y: -49, width: 200, height: 18 }, docBbox: { x: 1000, y: -49, width: 200, height: 18 } },
+      },
+      // m1: half-cut visible top-edge text (y = 50 >= 0) -> STILL DRC
+      {
+        measurementId: "b0:m1",
+        category: "vertical-clipping",
+        metrics: { clipPx: 11, topClipPx: 11, bottomClipPx: -719, lineHeightPx: 20, containerHeightPx: 726, scrollHeightPx: 726 },
+        flags: { clippedFullLine: false },
+        geometry: { bandIndex: 0, selector: "#half-cut", captureBox: { x: 967, y: 50, width: 90, height: 18 }, parentCaptureBox: { x: 960, y: 61, width: 320, height: 726 }, viewportBbox: { x: 967, y: 50, width: 90, height: 18 }, docBbox: { x: 967, y: 50, width: 90, height: 18 } },
+      },
+      // m2: tall scrollable modal section extending past viewport root -> silent
+      {
+        measurementId: "b0:m2",
+        category: "layer-clipping",
+        metrics: { kind: "open-popover", edge: "bottom", layerClipPx: 2200, spreadAndBlurPx: 24 },
+        flags: { isViewportRootClip: true, involvesFixedAncestor: true },
+        geometry: { bandIndex: 0, selector: "#pricing-modal", captureBox: { x: 24, y: 24, width: 1200, height: 2900 }, parentCaptureBox: { x: 0, y: 0, width: 1280, height: 800 }, viewportBbox: { x: 24, y: 24, width: 1200, height: 2900 }, docBbox: { x: 24, y: 24, width: 1200, height: 2900 } },
+      },
+      // m3: genuine clipped floating panel -> STILL DRC
+      {
+        measurementId: "b0:m3",
+        category: "layer-clipping",
+        metrics: { kind: "open-popover", edge: "bottom", layerClipPx: 132, spreadAndBlurPx: 24 },
+        flags: { isViewportRootClip: false, involvesFixedAncestor: false },
+        geometry: { bandIndex: 0, selector: "#gen-panel", captureBox: { x: 400, y: 696, width: 480, height: 206 }, parentCaptureBox: { x: 0, y: 0, width: 1280, height: 800 }, viewportBbox: { x: 400, y: 696, width: 480, height: 206 }, docBbox: { x: 400, y: 696, width: 480, height: 206 } },
+      },
+      // m4: viewport-bottom fold micro-clip (y + h > 800) -> silent
+      {
+        measurementId: "b0:m4",
+        category: "micro-clip",
+        metrics: { microClipPx: 4.74, inkTouchesClipEdge: true, lineHeightPx: 19.2 },
+        flags: {},
+        geometry: { bandIndex: 0, selector: "#fold-text", captureBox: { x: 124, y: 788.24, width: 42, height: 16.5 }, parentCaptureBox: { x: 0, y: 0, width: 1280, height: 800 }, viewportBbox: { x: 124, y: 788.24, width: 42, height: 16.5 }, docBbox: { x: 124, y: 788.24, width: 42, height: 16.5 } },
+      },
+      // m5: viewport-bottom cut card icon-alignment (y + h = 898 > 800) -> silent
+      {
+        measurementId: "b0:m5",
+        category: "icon-alignment",
+        metrics: { iconOffsetPx: 12.6, iconHeightPx: 9.5, labelHeightPx: 11, m1OffsetPx: 11.25, m2OffsetPx: 12.3, m3OffsetPx: 11.9 },
+        flags: {},
+        geometry: { bandIndex: 0, selector: "#fold-card", captureBox: { x: 494, y: 774, width: 348, height: 124 }, parentCaptureBox: null, viewportBbox: { x: 494, y: 774, width: 348, height: 124 }, docBbox: { x: 494, y: 774, width: 348, height: 124 } },
+      },
+      // m6: masked fade carousel horizontal overflow -> silent
+      {
+        measurementId: "b0:m6",
+        category: "horizontal-overflow",
+        metrics: { kind: "viewport-block", edge: "right", overflowPx: 136 },
+        flags: { insideMaskedFade: true },
+        geometry: { bandIndex: 0, selector: "#carousel-card", captureBox: { x: 1074, y: 620, width: 342, height: 162 }, parentCaptureBox: null, viewportBbox: { x: 1074, y: 620, width: 342, height: 162 }, docBbox: { x: 1074, y: 620, width: 342, height: 162 } },
+      },
+    ],
+  };
+  const r = calibrateSnapshot(snap);
+  assert.deepEqual(ids(r.drc.violations), ["b0:m1", "b0:m3"]);
+  assert.deepEqual(ids(r.dfm.needs_review), []);
+});
+test("optical centering, superscript icon-alignment, tall card grids, top-cap ribbons, and decorative corner-inset stay quiet while real defects stay caught", () => {
+  const makeOpt = (controlKind, m1, m2, m3, pad, flags = {}) => [
+    "optical-centering",
+    {
+      opticalRulers: {
+        controlKind,
+        m1: { vDeltaPx: m1[0], hDeltaPx: m1[1] },
+        m2: { vOffsetPx: m2[0], hOffsetPx: m2[1] },
+        m3: { vDeltaPx: m3[0], hDeltaPx: m3[1] },
+      },
+      padTopPx: pad[0],
+      padRightPx: pad[1],
+      padBottomPx: pad[2],
+      padLeftPx: pad[3],
+    },
+    flags,
+  ];
+  const snap = snapshot(
+    // m0: symmetric-padding icon-text trailing chevron (m1.h=-1.5, m3.h=-10.5) -> silent
+    makeOpt("icon-text", [0.4, 0.5], [2.4, -7.9], [1.6, -10.5], [14, 24, 14, 24], {
+      isHorizontallyCentered: true,
+      isVerticallyCentered: true,
+    }),
+    // m1: asymmetric-padding icon-text (padL=20, padR=12, m1.h=8) -> STILL DFM
+    makeOpt("icon-text", [0, 8], [0, 8], [0, 7.5], [10, 12, 10, 20], {
+      isHorizontallyCentered: true,
+      isVerticallyCentered: true,
+    }),
+    // m2: underline tab (padTop=0, padLeft=0, padRight=0, padBottom=8, v=-8.2) -> silent
+    makeOpt("text-only", [-8, 0.7], [-8.2, -3.7], [-8.2, -1.4], [0, 0, 8, 0], {
+      isHorizontallyCentered: true,
+      isVerticallyCentered: true,
+    }),
+    // m3: asymmetric single-icon centroid skew (m1 within 3.5px, m2 skewed -9.1px) -> silent
+    makeOpt("single-icon", [-3.5, 2], [-9.1, 7.2], [-7, 5.3], [0, 0, 0, 0], {
+      isHorizontallyCentered: true,
+      isVerticallyCentered: true,
+    }),
+    // m4: superscript degree glyph icon-alignment (labelHeight=3.5, iconHeight=8) -> silent
+    ["icon-alignment", { iconOffsetPx: 5.1, iconHeightPx: 8, labelHeightPx: 3.5, m1OffsetPx: 3.75, m2OffsetPx: 5.12, m3OffsetPx: 4.11 }],
+    // m5: top-anchored negative-top pricing ribbon (-32px clearance) -> silent
+    ["intrusion-collision", { edge: "top", clearancePx: -32, oppositeGapPx: 1089, asymmetryPx: 1121, elementHeightPx: 52 }, { escapedHost: true }],
+    // m6: aria-hidden cover illustration corner-inset -> silent
+    ["corner-inset", { anchorCorner: "top-right", cornerInsetDeltaPx: -10.8 }, { isAriaHidden: true }],
+  );
+  // m7: tall multi-line project card grid mislabeled as toolbar-row -> silent
+  snap.measurements.push({
+    measurementId: "b0:m7",
+    category: "sibling-alignment",
+    metrics: { groupKind: "toolbar-row", siblingDriftPx: -8.5, peerCount: 3 },
+    flags: { equalHeightPeerCards: false },
+    geometry: {
+      bandIndex: 0,
+      selector: "#tall-card",
+      captureBox: { x: 106, y: 258, width: 268, height: 177.75 },
+      parentCaptureBox: { x: 106, y: 258, width: 1126, height: 194.75 },
+      viewportBbox: { x: 106, y: 258, width: 268, height: 177.75 },
+      docBbox: { x: 106, y: 258, width: 268, height: 177.75 },
+    },
+  });
+  const r = calibrateSnapshot(snap);
+  assert.deepEqual(ids(r.drc.violations), []);
+  assert.deepEqual(ids(r.dfm.needs_review), ["b0:m1"]);
 });

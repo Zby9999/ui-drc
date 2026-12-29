@@ -67,22 +67,16 @@ async function measure(page, band, fullPage, request, remaining, timings) {
     caret: "hide",
   };
   band.fullPng = await page.screenshot({ ...shot, timeout: remaining() });
-  const base = await page.screenshot({ ...shot, style: baseStyle, timeout: remaining() });
-  const mid = performance.now();
-  timings.dualCaptureMs += mid - start;
-  // Keep one logical PNG pair even when a full-page decode would exceed the RGB budget.
   const imgW = band.fullPng.readUInt32BE(16),
     imgH = band.fullPng.readUInt32BE(20);
-  if (imgW !== base.readUInt32BE(16) || imgH !== base.readUInt32BE(20))
-    throw Error("Frame dimensions changed");
   Object.assign(band, { imgW, imgH });
   const stripe = fullPage ? Math.max(1, Math.floor(245000 / width)) : height;
   const scale = imgH / height;
-  let snapshot;
-  const measurements = [];
+  // Collect DOM geometry BEFORE injecting baseStyle so CSS transition-all elements
+  // (e.g. SVGs/images with transition-all) never retain visibility:hidden during DOM read.
+  const stripePlans = [];
   for (let row = 0; row < height; row += stripe) {
     remaining();
-    // Overlap for neighboring geometry, assigning each finding to the stripe containing its center.
     const offset = Math.max(0, row - 64);
     const bottom = Math.min(height, row + stripe + 64);
     const local = {
@@ -101,6 +95,19 @@ async function measure(page, band, fullPage, request, remaining, timings) {
       fullPage,
       scopeSelector: request.selector || null,
     });
+    stripePlans.push({ row, offset, bottom, local, nodes });
+  }
+  const base = await page.screenshot({ ...shot, style: baseStyle, timeout: remaining() });
+  const mid = performance.now();
+  timings.dualCaptureMs += mid - start;
+  // Keep one logical PNG pair even when a full-page decode would exceed the RGB budget.
+  if (imgW !== base.readUInt32BE(16) || imgH !== base.readUInt32BE(20))
+    throw Error("Frame dimensions changed");
+  let snapshot;
+  const measurements = [];
+  for (const { row, offset, bottom, local, nodes } of stripePlans) {
+    remaining();
+    // Overlap for neighboring geometry, assigning each finding to the stripe containing its center.
     const decode = (png) => {
       let image = sharp(png, { sequentialRead: true });
       if (local.capH !== height)

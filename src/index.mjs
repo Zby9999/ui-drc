@@ -5,6 +5,7 @@ export async function inspectUrl(url, options = {}) {
   const started = performance.now();
   new URL(url);
   let { viewport = "1280x800", mode = "fast", budgetMs = options.timeoutMs ?? 20000 } = options;
+  const profile = options.profile ?? options.policy?.profile ?? "geometry";
   if (typeof viewport === "string") {
     const [, w, h] = /^(\d+)x(\d+)$/i.exec(viewport) ?? [];
     viewport = { width: Number(w), height: Number(h) };
@@ -12,12 +13,14 @@ export async function inspectUrl(url, options = {}) {
   if (![viewport.width, viewport.height].every((n) => Number.isSafeInteger(n) && n > 0))
     throw Error("Invalid viewport");
   if (!["fast", "escalate", "full"].includes(mode)) throw Error("Invalid mode");
+  if (!["geometry", "a11y", "full"].includes(profile)) throw Error("Invalid profile");
   if (!Number.isFinite(budgetMs) || budgetMs <= 0) throw Error("Invalid budget");
   const request = {
     ...options,
     url,
     viewport,
     mode,
+    profile,
     deadline: Date.now() + budgetMs,
     outDir: options.outDir && resolve(options.outDir),
     dumpSnapshot: options.dumpSnapshot && resolve(options.dumpSnapshot),
@@ -120,7 +123,8 @@ export async function inspectWithBrowser(browser, request, controller, launchMs 
     await close();
     remaining();
     if (dumpSnapshot) await writeFile(dumpSnapshot, JSON.stringify(snapshot));
-    let report = calibrateSnapshot(snapshot, policy, waivers);
+    const effectivePolicy = request.profile ? { ...(policy ?? {}), profile: request.profile } : policy;
+    let report = calibrateSnapshot(snapshot, effectivePolicy, waivers);
     const opts = {
       outDir: request.outDir,
       noCrops: request.noCrops,

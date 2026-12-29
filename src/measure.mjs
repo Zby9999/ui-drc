@@ -142,6 +142,13 @@ function bandIndex(band) {
     (a) =>
       a.n && a.floatingLayerId === a.n && !a.isBackdropScrimCandidate && a.bgAlpha >= 0.85 && a.w * a.h >= 1600,
   );
+  const opaqueCoverers = nodes.filter(
+    (a) =>
+      a.n &&
+      !a.isBackdropScrimCandidate &&
+      a.w * a.h >= 1600 &&
+      (a.bgAlpha >= 0.85 || (/^(img|video|canvas)$/.test(a.tag) && (a.opacity ?? 1) >= 0.85)),
+  );
   const states = nodes.map((a) => {
     const chain = (path[a.n] = [a, ...(path[a.p] ?? [])]);
     const vis = clampToViewport(a, band.capW, band.capH);
@@ -150,7 +157,10 @@ function bandIndex(band) {
     const waiver = chain.find((v) => v.waiveAttr);
     const flags = {
       occludedByBackdrop: scrims.some((v) => covered(v, 0.5)),
-      occludedByOpaqueOverlay: panels.some((v) => covered(v, 0.6)),
+      occludedByOpaqueOverlay:
+        Boolean(a.hitOccludedOpaque) ||
+        panels.some((v) => covered(v, 0.6)) ||
+        (Boolean(a.hitCoveredByNonDescendant) && opaqueCoverers.some((v) => covered(v, 0.6))),
       differentFloatingLayer: false,
       waivedAttrRules: waiver ? [...waiver.waiveAttr] : null,
       waiveReason: waiver?.waiveReason ?? null,
@@ -188,7 +198,8 @@ function bandIndex(band) {
   });
 }
 
-function optics(a, index, emit) {
+function optics(a, index, emit, band) {
+  if (a.pointerNone) return;
   const { parts, icons } = index.get(a);
   const ic = icons[0];
   if (
@@ -241,36 +252,50 @@ function optics(a, index, emit) {
     if (delta >= 6 || v.border.some(Boolean)) wrapper = v;
   }
   const iconBox = wrapper ?? ic;
+  const scanWrapper = wrapper ?? (ic?.pseudoIcon ? ic : undefined);
   const label = union(parts);
   if (ic && label && overlapY(iconBox, label) > 0 && overlapX(iconBox, label) <= 2) {
-    const ii = scan(iconBox, wrapper, host),
+    const ii = scan(iconBox, scanWrapper, host),
       li = parts.length === 1 ? parts[0].ink : scan(label);
     if (ii && li) {
       const iconOffsetPx = round(ii.Y.center - li.Y.trim);
+      const m1OffsetPx = round((ii.y + ii.b - li.y - li.b) / 2);
       const m3OffsetPx = round(ii.Y.trim - li.Y.trim);
       const iconShapeSkewPx = round(ii.Y.center - ii.Y.trim);
+      const iconHeightPx = ii.b - ii.y;
+      const labelHeightPx = li.b - li.y;
+      const labelText = parts.map((t) => t.text).join("").trim();
+      const isSuperscriptUnitGlyph =
+        /^[°™®′″'"^*·•]+$/.test(labelText) || (labelHeightPx <= 5 && iconHeightPx >= labelHeightPx * 1.8);
+      const isBrandLogoSkew =
+        iconHeightPx >= 18 &&
+        iconHeightPx > labelHeightPx * 1.25 &&
+        abs(m1OffsetPx) <= 1.8 &&
+        abs(iconOffsetPx - m1OffsetPx) >= 1.5;
       if (abs(iconOffsetPx) >= CAPTURE_FLOORS.iconMinAbsOffsetPx)
         emit(
           "icon-alignment",
           a,
           {
             iconOffsetPx,
-            iconHeightPx: ii.b - ii.y,
-            labelHeightPx: li.b - li.y,
-            m1OffsetPx: round((ii.y + ii.b - li.y - li.b) / 2),
+            iconHeightPx,
+            labelHeightPx,
+            m1OffsetPx,
             m2OffsetPx: round(ii.Y.center - li.Y.center),
             m3OffsetPx,
           },
           {
             hasOverlapWithLabel: overlapX(iconBox, label) > 0,
-            isShapeSkewDominated: abs(iconShapeSkewPx) >= 0.6 && abs(m3OffsetPx) < 1.8,
+            isShapeSkewDominated: (abs(iconShapeSkewPx) >= 0.6 && abs(m3OffsetPx) < 1.8) || isBrandLogoSkew,
+            isSuperscriptUnitGlyph,
+            clippedByViewportBottom: band ? a.b > (band.viewportHeight ?? band.capH) + 2 : false,
           },
         );
     }
   }
   if (!(a.ctrl || pill) || !(a.bg || a.border.some(Boolean) || a.shadow)) return;
   const ink =
-    !iconBox && parts.length === 1 ? parts[0].ink : scan(union([label, iconBox].filter(Boolean)), wrapper, host);
+    !iconBox && parts.length === 1 ? parts[0].ink : scan(union([label, iconBox].filter(Boolean)), scanWrapper, host);
   if (!ink) return;
   const read = (x, y, width, offset = false) => {
     const v = 2 * (y - cy(a)),
@@ -341,6 +366,9 @@ function optics(a, index, emit) {
         abs(topPx - leftPx) < 8 &&
         (abs(bottomPx - leftPx) < 8 || abs(padTopPx - padBottomPx) <= 2),
       hasInlineShortcutChild: index.kids(a).some((c) => c.tag === "kbd" || /[⌘⌥]/.test(c.textSample)),
+      isUnderlineTab: Boolean(
+        a.border[2] >= 1 && !a.border[0] && !a.border[1] && !a.border[3] && padBottomPx > padTopPx,
+      ),
     },
   );
 }
@@ -381,7 +409,7 @@ export function extractBandMeasurements(band, index = band.bandIndex ?? 0) {
     });
   }
   for (const a of idx.nodes) {
-    optics(a, idx, emit);
+    optics(a, idx, emit, band);
     craft(a, idx, emit, band);
     surfaces(a, idx, emit, band);
   }
@@ -562,7 +590,50 @@ function collisions(idx, emit) {
         )
       )
         continue;
-      pair(u.a, v.a, u.t, v.t, u.ctrl || v.ctrl ? "text-control" : "text-text");
+      const kind = u.ctrl || v.ctrl ? "text-control" : "text-text";
+      const extraFlags = {};
+      if (kind === "text-text") {
+        const uInk = u.t.ink,
+          vInk = v.t.ink;
+        const noInkTouch =
+          !!uInk && !!vInk && (overlapY(uInk, vInk) <= 0.5 || overlapX(uInk, vInk) <= 0.5);
+        const hU = idx.get(u.a).chain.find((c) => /^h[1-6]$/.test(c.tag));
+        const hV = idx.get(v.a).chain.find((c) => /^h[1-6]$/.test(c.tag));
+        const tightLeading = u.a.lineHeight <= u.a.font * 1.15 || v.a.lineHeight <= v.a.font * 1.15;
+        const oyRatio = overlapY(u.t, v.t) / min(u.t.h, v.t.h);
+        if (
+          u.a.isHeading &&
+          v.a.isHeading &&
+          tightLeading &&
+          (noInkTouch || (hU && hU === hV && oyRatio < 0.25))
+        ) {
+          extraFlags.zeroInkOverlap = true;
+        }
+        const uRot = idx.get(u.a).chain.some((c) => c.hasRotation);
+        const vRot = idx.get(v.a).chain.some((c) => c.hasRotation);
+        if (uRot || vRot) {
+          const domSeparate =
+            (uRot && (overlapY(u.a, v.t) <= 0.5 || overlapX(u.a, v.t) <= 0.5)) ||
+            (vRot && (overlapY(v.a, u.t) <= 0.5 || overlapX(v.a, u.t) <= 0.5));
+          if (noInkTouch || domSeparate) extraFlags.rotatedEmptyAabb = true;
+        }
+      } else {
+        const ctrlItem = u.ctrl ? u : v;
+        const textItem = u.ctrl ? v : u;
+        if (ctrlItem.a.w >= 160 && ctrlItem.a.h >= 80) {
+          const badge = idx
+            .get(textItem.a)
+            .chain.find((c) => c.out && c.w <= 120 && c.h <= 36 && c !== ctrlItem.a);
+          if (
+            badge &&
+            min(abs(badge.y - ctrlItem.a.y), abs(badge.b - ctrlItem.a.b)) <= 36 &&
+            (badge.r > ctrlItem.a.r + 2 || badge.x < ctrlItem.a.x - 2 || badge.y < ctrlItem.a.y - 2)
+          ) {
+            extraFlags.isCornerRibbonBadge = true;
+          }
+        }
+      }
+      pair(u.a, v.a, u.t, v.t, kind, {}, extraFlags);
     }
 }
 
@@ -574,7 +645,7 @@ function craft(a, idx, emit, band) {
     kids = idx.kids(a),
     info = idx.get(a);
   if (!p) return;
-  function corner(anchorCorner, primaryInsetPx, secondaryInsetPx, host) {
+  function corner(anchorCorner, primaryInsetPx, secondaryInsetPx, host, extraFlags = {}) {
     emit(
       "corner-inset",
       a,
@@ -584,7 +655,7 @@ function craft(a, idx, emit, band) {
         secondaryInsetPx,
         cornerInsetDeltaPx: round(primaryInsetPx - secondaryInsetPx),
       },
-      { isSingleSidedCorner: anchorCorner !== "left-square-row" },
+      { isSingleSidedCorner: anchorCorner !== "left-square-row", ...extraFlags },
       host,
     );
   }
@@ -604,6 +675,7 @@ function craft(a, idx, emit, band) {
         near(top) ? top : b,
         near(left) ? left : r,
         host,
+        { isDecorativeGraphic: Boolean(a.pointerNone && !a.ctrl && !info.parts.length) },
       );
   }
   if (
@@ -660,6 +732,23 @@ function craft(a, idx, emit, band) {
     const flow = kids.filter((c) => !c.out);
     let peers = flow.filter(field),
       footer = false;
+    if (peers.length < 3 && flow.length >= 3) {
+      const listItems = flow.filter((c) => c.tag === "li");
+      if (listItems.length >= 3 && listItems.length === flow.length) {
+        const unwrapped = listItems
+          .map((li) => {
+            const direct = idx.kids(li).filter(field);
+            if (direct.length === 1 && direct[0].h <= 64) return direct[0];
+            if (direct.length === 0) {
+              const nested = [...new Set(idx.get(li).parts.map((t) => t.owner).filter(field))];
+              if (nested.length === 1 && nested[0].h <= 64) return nested[0];
+            }
+            return null;
+          })
+          .filter(Boolean);
+        if (unwrapped.length >= 3) peers = unwrapped;
+      }
+    }
     if (
       peers.length < 3 &&
       flow.length >= 3 &&
@@ -693,6 +782,13 @@ function craft(a, idx, emit, band) {
       footer = true;
     }
     if (peers.length >= 3 && peers.every((c) => overlapY(c, peers[0]) > 0)) {
+      const peerHeights = peers.map((c) => c.h);
+      const isTallCardGrid =
+        !footer &&
+        (median(peerHeights) >= 80 ||
+          (peers.every((c) => abs(c.y - peers[0].y) <= 2) &&
+            max(...peerHeights) - min(...peerHeights) >= 4 &&
+            max(...peerHeights) >= 64));
       const mid = median(peers.map(cy));
       for (const c of peers) {
         const siblingDriftPx = round(cy(c) - mid);
@@ -711,7 +807,7 @@ function craft(a, idx, emit, band) {
               siblingDriftPx,
               peerCount: peers.length,
             },
-            { equalHeightPeerCards: footer, occludedByOpaqueOverlay: fullyOccluded },
+            { equalHeightPeerCards: footer, occludedByOpaqueOverlay: fullyOccluded, isTallCardGrid },
             a,
           );
         }
@@ -719,11 +815,20 @@ function craft(a, idx, emit, band) {
     }
   }
   const floating = a.floatingLayerId === a.n;
-  if (!floating && !a.shadow && !a.outline) return;
+  const hasOutsetShadow = a.shadows.length > 0;
+  if (!floating && !hasOutsetShadow && !a.outline) return;
   const ring = max(0, a.outline, ...a.shadows.filter(([x, y, b]) => !x && !y && !b).map((s) => s[3]));
   const spread = edges.map((_, i) =>
     max(ring, ...a.shadows.map(([x, y, blur, s]) => s + blur + [-y, x, y, -x][i])),
   );
+  const visA = clampToViewport(a, band.capW, band.capH);
+  const isFalsePopover =
+    a.pointerNone ||
+    (!info.parts.length && !info.icons.length && !a.ctrl && a.imageBackground) ||
+    info.chain.some((v) => v.role === "img" || /screenshot/i.test(v.ariaLabel || "")) ||
+    !visA ||
+    visA.width < 12 ||
+    visA.height < 12;
   for (const c of info.clips) {
     if (c === a || a.position === "fixed") continue;
     const g = gaps(a, c);
@@ -737,6 +842,12 @@ function craft(a, idx, emit, band) {
       ...g.map((gap, i) => ((i % 2 ? c.clip && !c.scrollX : c.clipStrictY) ? -gap : 0)),
     );
     const side = losses.indexOf(layerClipPx);
+    const kind = floating && boxClipPx >= 0.5 ? "open-popover" : ring ? "focus-ring" : "elevation-shadow";
+    if (kind === "open-popover" && isFalsePopover) continue;
+    const cIdx = info.chain.indexOf(c);
+    const inScrollYContainer =
+      (cIdx > 0 && info.chain.slice(0, cIdx).some((v) => v.scrollY)) ||
+      (/^(dialog|alertdialog)$/.test(a.role || "") && info.chain.some((v) => v.scrollY));
     const viewportW = band.viewportWidth ?? band.viewportW ?? band.capW;
     const viewportH = band.viewportHeight ?? band.viewportH ?? band.capH;
     const isViewportRootClip =
@@ -745,12 +856,12 @@ function craft(a, idx, emit, band) {
       "layer-clipping",
       a,
       {
-        kind: floating && boxClipPx >= 0.5 ? "open-popover" : ring ? "focus-ring" : "elevation-shadow",
+        kind,
         edge: edges[side],
         layerClipPx,
         spreadAndBlurPx: spread[side],
       },
-      { decorativeCroppedHero: hero(c, idx), isViewportRootClip },
+      { decorativeCroppedHero: hero(c, idx), isViewportRootClip, inScrollYContainer },
       c,
     );
   }
@@ -777,6 +888,10 @@ function textMeasurements(idx, band, emit) {
     const info = idx.get(a);
     const left = host ? host.x : -(band.originX ?? 0),
       r = host ? host.r : left + width;
+    if (!host) {
+      if (info.clips.some((c) => c !== a && c.clip && !c.scrollX && c.x >= left - 1 && c.r <= r + 1)) return;
+      if (info.chain.some((v) => v.role === "img" || /screenshot/i.test(v.ariaLabel || ""))) return;
+    }
     const excess = max(t.r - r, left - t.x);
     if (excess < CAPTURE_FLOORS.horizontalOverflowMinPx) return;
     emit(
@@ -792,6 +907,8 @@ function textMeasurements(idx, band, emit) {
       {
         hasEllipsis: info.chain.some((c) => c.ellipsis),
         insideHorizontalScroll: info.chain.some((c) => c.scrollX),
+        insideMaskedFade: info.chain.some((c) => c.hasMaskFade),
+        isIntentionalFixedEdgeTab: !host && info.chain.some((c) => c.fixedNegativeInset),
       },
       host,
       t,
@@ -854,11 +971,13 @@ function textMeasurements(idx, band, emit) {
           other.y >= c.y + c.border[0] - 2 &&
           other.b <= c.b - c.border[2] + 2,
       );
+      const scrolledAboveTop = Boolean(topClipPx >= t.h && t.y < 0 && info.chain.some((v) => v.scrollY));
       const flags = {
         clippedFullLine: clipPx >= t.h,
         isHeading: a.isHeading,
         hasLineClamp: !!c.lineClamp,
         decorativeCroppedHero: hero(c, idx),
+        ...(scrolledAboveTop ? { scrolledAboveTop: true } : {}),
         ...(hasVisibleSiblingLineInClip ? { hasVisibleSiblingLineInClip: true } : {}),
       };
       emit(
@@ -881,11 +1000,17 @@ function textMeasurements(idx, band, emit) {
         const inkTouchesClipEdge =
           !!t.ink &&
           (topClipPx > bottomClipPx ? t.ink.y <= c.y + c.border[0] + 1 : t.ink.b >= c.b - c.border[2] - 1);
+        const viewportH = band.viewportHeight ?? band.capH;
+        const clippedByViewportBottom = Boolean(t.b > viewportH - 1 && abs(c.b - viewportH) <= 2);
         emit(
           "micro-clip",
           a,
           { microClipPx: clipPx, inkTouchesClipEdge, lineHeightPx: a.lineHeight },
-          { ...flags, hasDescenderOrCjk: /[gjpqy一-鿿ぁ-ヿ가-힣]/.test(t.text) },
+          {
+            ...flags,
+            hasDescenderOrCjk: /[gjpqy一-鿿ぁ-ヿ가-힣]/.test(t.text),
+            ...(clippedByViewportBottom ? { clippedByViewportBottom: true } : {}),
+          },
           c,
           t,
         );
@@ -896,7 +1021,11 @@ function textMeasurements(idx, band, emit) {
     const control = info.chain.some(field);
     const decorativeIndexNumeral =
       !control && (a.font >= 20 || (a.fontWeight >= 700 && a.font >= 18.667)) && /^\d{1,2}$/.test(t.text);
-    const flags = { decorativeIndexNumeral, isControlOrHeading: control || a.isHeading, hasShadow: a.shadow };
+    const flags = {
+      decorativeIndexNumeral,
+      isControlOrHeading: control || a.isHeading,
+      hasShadow: a.textShadow ?? false,
+    };
     // A hidden SVG in the base frame also removes the artwork. Sample the
     // visible frame beside glyphs when a large illustration lies underneath.
     const art = info.chain.find(
@@ -946,9 +1075,21 @@ function surfaces(a, idx, emit, band) {
     info = idx.get(a),
     kids = idx.kids(a);
   if (a.out && (a.bg || a.ctrl || info.parts.length)) {
+    const isUnpaintedWrapper = !a.bg && !a.border.some(Boolean) && !a.ctrl && info.parts.length > 0;
+    const rawContent = isUnpaintedWrapper ? union([...info.parts, ...info.icons]) : null;
+    const probe = rawContent
+      ? {
+          x: rawContent.x,
+          y: rawContent.y,
+          w: rawContent.width,
+          h: rawContent.height,
+          r: rawContent.x + rawContent.width,
+          b: rawContent.y + rawContent.height,
+        }
+      : a;
     for (const c of info.chain.slice(1)) {
       if (/^(body|html)$/.test(c.tag)) continue;
-      const g = gaps(a, c),
+      const g = gaps(probe, c),
         p = idx.parent(c),
         peers = p ? idx.kids(p).filter((v) => !v.out) : [],
         i = peers.indexOf(c);
@@ -961,12 +1102,12 @@ function surfaces(a, idx, emit, band) {
         c.border[2] || (next && next.border[0] && abs(next.y - c.b) <= 2) || mediaScrubberBar,
         c.border[3],
       ];
-      const pad = !a.bg && !a.border.some(Boolean) && !a.ctrl ? a.padding : [0, 0, 0, 0];
+      const pad = !a.bg && !a.border.some(Boolean) && !a.ctrl && !rawContent ? a.padding : [0, 0, 0, 0];
       const effG = g.map((gap, k) => gap + pad[k]);
       const edge = effG.findIndex(
         (gap, k) =>
           borders[k] &&
-          gap >= -(k % 2 ? a.w : a.h) &&
+          gap >= -(k % 2 ? probe.w : probe.h) &&
           gap <= max(CAPTURE_FLOORS.intrusionMaxGapPx, c.padding[k] * 0.8),
       );
       if (edge < 0) continue;
@@ -1025,8 +1166,29 @@ function surfaces(a, idx, emit, band) {
         (v) => !info.chain.includes(v) && a.paintRank < v.paintRank && px >= v.x && px <= v.r && py >= v.y && py <= v.b,
       );
     const sampleOccluded = pointCovered(x, yOut) || pointCovered(x, yFill);
-    const edge = a.border[0] ? sample(x, a.y + 0.5) : fill;
-    const contrastRatio = max(ratio(lum(fill), lum(outside)), ratio(lum(edge), lum(outside)));
+    let contrastRatio = ratio(lum(fill), lum(outside));
+    if (a.border[0]) {
+      const bw = min(3, max(1, a.border[0]));
+      const yOffsets = bw > 1.2 ? [0.25, 0.75, bw - 0.25] : [0.25, 0.75];
+      for (const frac of [0.2, 0.35, 0.5, 0.65, 0.8]) {
+        const sx = a.x + a.w * frac;
+        const outP = sample(sx, yOut);
+        for (const dy of yOffsets) {
+          contrastRatio = max(contrastRatio, ratio(lum(sample(sx, a.y + dy)), lum(outP)));
+        }
+      }
+    }
+    if (a.border[3] && a.x >= 2) {
+      const bw = min(3, max(1, a.border[3]));
+      const xOffsets = bw > 1.2 ? [0.25, 0.75, bw - 0.25] : [0.25, 0.75];
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const sy = a.y + a.h * frac;
+        const outP = sample(a.x - 1.5, sy);
+        for (const dx of xOffsets) {
+          contrastRatio = max(contrastRatio, ratio(lum(sample(a.x + dx, sy)), lum(outP)));
+        }
+      }
+    }
     if (contrastRatio <= CAPTURE_FLOORS.surfaceContrastMaxRatio) {
       const labelMaxContrastRatio = max(0, ...info.parts.map((t) => t.ink?.contrast ?? 0));
       emit(

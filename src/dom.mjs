@@ -143,7 +143,28 @@ export function collectDomInPage(opts = {}) {
       (tag === "input" && el.type !== "hidden") ||
       /^(select|textarea)$/.test(tag) ||
       /^(textbox|spinbutton|combobox|searchbox|slider)$/.test(role || "");
-    const icon = /^(svg|img|canvas)$/.test(tag) || role === "img";
+    const pseudoIcon =
+      !ctrl &&
+      !isFormControl &&
+      el.childElementCount === 0 &&
+      !el.textContent?.trim() &&
+      a.w >= 4 &&
+      a.w <= 48 &&
+      a.h >= 4 &&
+      a.h <= 48 &&
+      ["before", "after"].some((k) => {
+        const ps = getComputedStyle(el, "::" + k);
+        if (["none", "normal"].includes(ps.content)) return false;
+        const pw = parseFloat(ps.width) || 0;
+        const ph = parseFloat(ps.height) || 0;
+        const pBorder =
+          (parseFloat(ps.borderTopWidth) || 0) +
+          (parseFloat(ps.borderRightWidth) || 0) +
+          (parseFloat(ps.borderBottomWidth) || 0) +
+          (parseFloat(ps.borderLeftWidth) || 0);
+        return pw > 0 || ph > 0 || pBorder > 0 || hasOpaqueColor(ps.backgroundColor) || ps.backgroundImage !== "none";
+      });
+    const icon = /^(svg|img|canvas)$/.test(tag) || role === "img" || pseudoIcon;
 
     const border = sides.map((k) => {
       const w = parseFloat(s["border" + k + "Width"]);
@@ -201,13 +222,26 @@ export function collectDomInPage(opts = {}) {
     const pointerNone = s.pointerEvents === "none";
     const ariaHidden = el.closest('[aria-hidden="true"]') !== null;
     const insideCtrl = Boolean(par && (par.ctrl || par.insideCtrl));
+    const isCoveringRelativeDrawer =
+      s.position === "relative" &&
+      z > 0 &&
+      !ctrl &&
+      !isFormControl &&
+      bgAlpha >= 0.95 &&
+      s.boxShadow !== "none" &&
+      a.w >= 120 &&
+      a.h >= 120 &&
+      !ariaHidden &&
+      !pointerNone &&
+      !insideCtrl;
     const floating =
       isTopLayer ||
       pinned ||
       isBackdropScrimCandidate ||
       /^(menu|dialog|alertdialog|listbox|tooltip)$/.test(role) ||
       (out && z > 0) ||
-      (out && bgAlpha >= 0.5 && s.boxShadow !== "none" && !ariaHidden && !pointerNone && !insideCtrl);
+      (out && bgAlpha >= 0.5 && s.boxShadow !== "none" && !ariaHidden && !pointerNone && !insideCtrl) ||
+      isCoveringRelativeDrawer;
     const createsSC =
       !par ||
       isTopLayer ||
@@ -229,15 +263,94 @@ export function collectDomInPage(opts = {}) {
     if (createsSC) contexts.set(n, []);
     const svgText = tag === "svg" && a.w <= 64 && a.h <= 64 && el.querySelector("text");
     const waive = el.getAttribute("data-drc-waive");
-    const shadows = [...s.boxShadow.matchAll(/(-?[.\d]+)px (-?[.\d]+)px ([.\d]+)px (-?[.\d]+)px/g)].map((m) =>
-      m.slice(1).map(Number),
-    );
+    const splitShadowLayers = (str) => {
+      if (!str || str === "none") return [];
+      const layers = [];
+      let depth = 0,
+        start = 0;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (ch === "(") depth++;
+        else if (ch === ")") depth--;
+        else if (ch === "," && depth === 0) {
+          layers.push(str.slice(start, i));
+          start = i + 1;
+        }
+      }
+      layers.push(str.slice(start));
+      return layers;
+    };
+    const shadows = splitShadowLayers(s.boxShadow)
+      .filter((layer) => !/\binset\b/i.test(layer))
+      .flatMap((layer) =>
+        [...layer.matchAll(/(-?[.\d]+)px (-?[.\d]+)px ([.\d]+)px (-?[.\d]+)px/g)].map((m) =>
+          m.slice(1).map(Number),
+        ),
+      );
+    const hasMaskFade =
+      (s.maskImage !== "none" && /gradient/i.test(s.maskImage)) ||
+      (s.webkitMaskImage !== "none" && /gradient/i.test(s.webkitMaskImage));
+    const fixedNegativeInset =
+      s.position === "fixed" &&
+      ((s.left !== "auto" && parseFloat(s.left) < -1) || (s.right !== "auto" && parseFloat(s.right) < -1));
+    const rotMatch = s.transform !== "none" ? s.transform.match(/matrix\([^,]+,\s*(-?[\d.]+)/) : null;
+    const hasRotation =
+      (!!s.rotate && s.rotate !== "none" && Math.abs(parseFloat(s.rotate)) > 0.01) ||
+      (!!rotMatch && Math.abs(parseFloat(rotMatch[1])) > 0.01);
+    let hitCoveredByNonDescendant = false;
+    let hitOccludedOpaque = false;
+    if (!/^(html|body)$/.test(tag) && (texts.length > 0 || ctrl || border.every(Boolean))) {
+      const vl = Math.max(0, rawRect.left);
+      const vt = Math.max(0, rawRect.top);
+      const vr = Math.min(innerWidth, rawRect.right);
+      const vb = Math.min(innerHeight, rawRect.bottom);
+      if (vr - vl >= 4 && vb - vt >= 4) {
+        const pts = [
+          [vl + (vr - vl) * 0.25, vt + (vb - vt) * 0.5],
+          [vl + (vr - vl) * 0.5, vt + (vb - vt) * 0.5],
+          [vl + (vr - vl) * 0.75, vt + (vb - vt) * 0.5],
+        ];
+        let coveredAll = true;
+        let opaqueAll = true;
+        for (const [px, py] of pts) {
+          const stack = document.elementsFromPoint(px, py);
+          let hasNonDescAbove = false;
+          let hasOpaqueAbove = false;
+          for (const top of stack) {
+            if (top === el || el.contains(top)) break;
+            if (top.contains(el)) continue;
+            hasNonDescAbove = true;
+            const ts = getComputedStyle(top);
+            const tOp = parseFloat(ts.opacity);
+            if (tOp >= 0.85) {
+              const tTag = top.localName;
+              const tAlphaMatch = /^(rgba|hsla)|\//.test(ts.backgroundColor)
+                ? ts.backgroundColor.match(/(?:,|\/)\s*([.\d]+)\)$/)?.[1]
+                : null;
+              const tBgAlpha = Math.max(ts.backgroundImage !== "none" ? 0.85 : 0, Number(tAlphaMatch ?? 1)) * tOp;
+              if (tBgAlpha >= 0.85 || /^(img|video|canvas)$/.test(tTag)) {
+                hasOpaqueAbove = true;
+                break;
+              }
+            }
+          }
+          if (!hasNonDescAbove) coveredAll = false;
+          if (!hasOpaqueAbove) opaqueAll = false;
+          if (!coveredAll && !opaqueAll) break;
+        }
+        hitCoveredByNonDescendant = coveredAll;
+        hitOccludedOpaque = opaqueAll;
+      }
+    }
 
     nodes.push({
       scId,
       positionedFlow: !createsSC && bucket === 2,
       isTopLayer,
       bgAlpha,
+      opacity: Number(s.opacity),
+      hitCoveredByNonDescendant,
+      hitOccludedOpaque,
       hasBackdropFilter,
       isBackdropScrimCandidate,
       floatingLayerId: floating ? n : (par?.floatingLayerId ?? 0),
@@ -257,12 +370,14 @@ export function collectDomInPage(opts = {}) {
       p,
       tag,
       role,
+      ariaLabel: el.getAttribute("aria-label")?.slice(0, 64) || null,
       selector: stableSelector(el),
       out,
       ctrl,
       isFormControl,
       fieldSurface: false,
       icon,
+      pseudoIcon,
       border,
       padding,
       radius,
@@ -304,6 +419,10 @@ export function collectDomInPage(opts = {}) {
       disabled:
         el.matches(":disabled,[aria-disabled=true]") || Boolean(par?.disabled) || parseFloat(s.opacity) < 0.55,
       shadow: s.boxShadow !== "none",
+      textShadow: s.textShadow !== "none",
+      hasMaskFade,
+      fixedNegativeInset,
+      hasRotation,
       position: s.position,
       anchor: map.get(el.offsetParent),
       pseudo: ["before", "after"].some(

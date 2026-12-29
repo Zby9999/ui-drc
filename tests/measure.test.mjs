@@ -525,7 +525,7 @@ test("surface contrast skips tracks whose sample point lies under an opaque floa
       <div role="menu" style="position:absolute;top:10px;left:220px;width:130px;height:110px;z-index:20;background:#141a27;border:1px solid #2f3b54">Menu</div>
     </div>`);
   assert.deepEqual(
-    calibrateSnapshot(buildMeasurementSnapshot([cleanBand])).drc.violations.filter(
+    calibrateSnapshot(buildMeasurementSnapshot([cleanBand]), { profile: "full" }).drc.violations.filter(
       (v) => v.category === "contrast-blend",
     ),
     [],
@@ -538,10 +538,16 @@ test("surface contrast skips tracks whose sample point lies under an opaque floa
       </div>
     </div>`);
   assert.equal(
-    calibrateSnapshot(buildMeasurementSnapshot([dirtyBand])).drc.violations.filter(
+    calibrateSnapshot(buildMeasurementSnapshot([dirtyBand]), { profile: "full" }).drc.violations.filter(
       (v) => v.category === "contrast-blend",
     ).length,
     1,
+  );
+  assert.equal(
+    calibrateSnapshot(buildMeasurementSnapshot([dirtyBand])).drc.violations.filter(
+      (v) => v.category === "contrast-blend",
+    ).length,
+    0,
   );
 });
 test("equal-height card grid catches a dropped non-button card footer even when partially overlapped by a floating menu, while staying quiet on aligned or variable-paragraph grids", async () => {
@@ -663,11 +669,17 @@ test("light-mode subtle progress track (#f1f5f9 on #ffffff) routes to non-blocki
         <div style="width:120px;height:100%;border-radius:999px;background:#2563eb"></div>
       </div>
     </div>`);
-  const lightReport = calibrateSnapshot(buildMeasurementSnapshot([lightTrackBand]));
+  const lightReport = calibrateSnapshot(buildMeasurementSnapshot([lightTrackBand]), { profile: "full" });
   assert.equal(lightReport.drc.violations.filter((v) => v.category === "contrast-blend").length, 0);
   const lightDfm = lightReport.dfm.needs_review.filter((r) => r.category === "contrast-blend");
   assert.equal(lightDfm.length, 1, JSON.stringify(lightReport));
   assert.equal(lightDfm[0].measurements.surfaceKind, "track");
+  assert.equal(
+    calibrateSnapshot(buildMeasurementSnapshot([lightTrackBand])).dfm.needs_review.filter(
+      (r) => r.category === "contrast-blend",
+    ).length,
+    0,
+  );
 });
 test("composite fieldSurface catches full shell intrusion across label tags, deduplicates text-control, routes 2-3px grazes to DFM, and stays silent on clean, inner-prefix, and floating-label inputs", async () => {
   // (a1) Exact composite capsule bleed: <summary> overlaps gray pill shell by ~7-8px and inner "X" glyph by ~2-3px
@@ -904,5 +916,214 @@ test("media-object-balance catches sunken progress-bar upload row while silencin
     avatarReport.dfm.needs_review.filter((r) => r.category === "media-object-balance"),
     [],
     JSON.stringify(avatarReport.dfm.needs_review),
+  );
+});
+test("box-shadow on CTA button does not mask collapsed text contrast, gradient theme-collapse blocks Hard DRC, and ul>li>a navbars catch sibling drift", async () => {
+  // cb-01: elevated CTA button with box-shadow but text-shadow:none and <1.40:1 contrast must fire Hard DRC
+  const ctaBand = await band(`<div style="background:#fff;padding:24px">
+    <button id="elevated-cta" style="background:#242424;color:#3b3b3b;border:0;border-radius:8px;padding:10px 16px;font:600 14px Arial;box-shadow:0 2px 6px rgba(0,0,0,0.2)">Get started</button>
+    <button id="shadowed-text" style="margin-left:12px;background:#242424;color:#3b3b3b;border:0;border-radius:8px;padding:10px 16px;font:600 14px Arial;text-shadow:0 1px 2px #000">Shadowed</button>
+  </div>`);
+  const ctaReport = calibrateSnapshot(buildMeasurementSnapshot([ctaBand]));
+  const ctaCb = ctaReport.drc.violations.filter((v) => v.category === "contrast-blend");
+  assert.equal(ctaCb.length, 1, JSON.stringify(ctaReport));
+  assert.equal(ctaCb[0].geometry.selector, "#elevated-cta");
+
+  // cb-05: heading over subtle gradient background collapsing to <1.40:1 must fire Hard DRC in default geometry profile
+  const gradBand = await band(`<section style="padding:24px;background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%)">
+    <h1 id="ghost-heading" style="font:700 24px/30px Arial;color:#e4e7ec">Ghost Headline</h1>
+  </section>`);
+  const gradReport = calibrateSnapshot(buildMeasurementSnapshot([gradBand]));
+  assert.equal(
+    gradReport.drc.violations.filter((v) => v.category === "overlay-contrast").length,
+    1,
+    JSON.stringify(gradReport),
+  );
+
+  // sa-06: semantic ul > li > a horizontal navbar catches +5.5px vertical drift while staying clean when aligned
+  const navHtml = (driftPx) => `<nav style="background:#fff;padding:16px">
+    <ul style="list-style:none;margin:0;padding:0;display:flex;align-items:center;gap:16px">
+      <li><a href="#a" style="display:inline-block;padding:6px 8px;font:500 14px Arial;color:#111;text-decoration:none">Pro</a></li>
+      <li><a id="drifted-nav" href="#b" style="display:inline-block;padding:6px 8px;font:500 14px Arial;color:#111;text-decoration:none;transform:translateY(${driftPx}px)">Teams</a></li>
+      <li><a href="#c" style="display:inline-block;padding:6px 8px;font:500 14px Arial;color:#111;text-decoration:none">Pricing</a></li>
+      <li><a href="#d" style="display:inline-block;padding:6px 8px;font:500 14px Arial;color:#111;text-decoration:none">Docs</a></li>
+    </ul>
+  </nav>`;
+  const navDirty = calibrateSnapshot(buildMeasurementSnapshot([await band(navHtml(5.5))]));
+  const navSa = navDirty.dfm.needs_review.filter((r) => r.category === "sibling-alignment");
+  assert.equal(navSa.length, 1, JSON.stringify(navDirty));
+  assert.equal(navSa[0].geometry.selector, "#drifted-nav");
+
+  const navClean = calibrateSnapshot(buildMeasurementSnapshot([await band(navHtml(0))]));
+  assert.deepEqual(
+    navClean.dfm.needs_review.filter((r) => r.category === "sibling-alignment"),
+    [],
+  );
+});
+test("top-paint occlusion hides back-layer portals behind hero images, aria-hidden suppresses blended duplicate headings, and covering relative drawers isolate floatingLayerId", async () => {
+  // 1. Back-layer portal behind an opaque hero banner with covering <img> (like closed portals behind hero)
+  const svgHero = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="360" height="180"><rect width="360" height="180" fill="#eef2ff"/></svg>');
+  const portalBand = await band(`<div style="position:relative;width:360px;height:200px;background:#fff">
+    <div id="closed-portal" style="position:absolute;left:20px;top:30px;width:240px;height:120px">
+      <p id="hidden-portal-text" style="font:14px/20px Arial;color:rgba(0,0,0,0.2)">Hidden menu item behind hero</p>
+    </div>
+    <div id="hero-banner" style="position:absolute;inset:0;z-index:1">
+      <div style="position:relative;width:100%;height:100%">
+        <img src="${svgHero}" style="position:absolute;inset:0;width:360px;height:180px;pointer-events:none" />
+      </div>
+    </div>
+  </div>`);
+  const portalSnap = buildMeasurementSnapshot([portalBand]);
+  assert.deepEqual(
+    calibrateSnapshot(portalSnap, { profile: "full" }).drc.violations.filter((v) => v.category === "contrast-blend"),
+    [],
+    JSON.stringify(calibrateSnapshot(portalSnap, { profile: "full" }).drc.violations),
+  );
+
+  // Transparent stretched-link overlay must NOT hide genuine collapsed text beneath it
+  const stretchedBand = await band(`<div style="position:relative;width:280px;height:80px;background:#ffffff;padding:16px">
+    <p id="real-ghost" style="font:14px/20px Arial;color:#e5e7eb">Invisible card text</p>
+    <a href="#card" style="position:absolute;inset:0;background:transparent"></a>
+  </div>`);
+  assert.equal(
+    calibrateSnapshot(buildMeasurementSnapshot([stretchedBand])).drc.violations.filter((v) => v.category === "contrast-blend").length,
+    1,
+  );
+
+  // 2. aria-hidden decorative contrast & duplicate blended hero heading overlap
+  const ariaBand = await band(`<div style="position:relative;width:340px;height:140px;background:#fff;padding:16px">
+    <div aria-hidden="true" style="font:12px/16px monospace;color:rgba(0,0,0,0.12)">text-xs/6 grid-meta</div>
+    <div style="position:relative;margin-top:12px">
+      <h1 style="font:700 28px/32px Arial;color:#0f172a;margin:0">Blended Headline</h1>
+      <h1 aria-hidden="true" style="position:absolute;inset:0;font:700 28px/32px Arial;color:rgba(37,99,235,0.4);margin:0">Blended Headline</h1>
+    </div>
+  </div>`);
+  const ariaReport = calibrateSnapshot(buildMeasurementSnapshot([ariaBand]), { profile: "full" });
+  assert.deepEqual(ariaReport.drc.violations, [], JSON.stringify(ariaReport.drc.violations));
+
+  // 3. Covering position:relative drawer (zIndex > 0, bgAlpha >= 0.95, boxShadow) gets its own floatingLayerId
+  const drawerBand = await band(`<div style="display:flex;width:360px;height:220px;background:#fff">
+    <aside id="expanded-drawer" style="position:relative;z-index:20;width:180px;height:220px;flex:none;background:#ffffff;box-shadow:0 8px 24px rgba(0,0,0,0.14);padding:16px">
+      <a href="#new" style="display:block;padding:8px 12px;font:500 14px Arial;color:#111">New Project</a>
+    </aside>
+    <main style="margin-left:-120px;width:280px;padding:16px">
+      <p style="font:14px/20px Arial;color:#111;margin-top:8px">Underlying page copy covered by expanded drawer</p>
+    </main>
+  </div>`);
+  const drawerReport = calibrateSnapshot(buildMeasurementSnapshot([drawerBand]));
+  assert.deepEqual(
+    drawerReport.drc.violations.filter((v) => v.category === "layout-overlap"),
+    [],
+    JSON.stringify(drawerReport.drc.violations),
+  );
+});
+test("false popovers, inset shadows, scrollable dialogs, masked carousels, and fixed negative-inset edge tabs stay quiet while real clips stay caught", async () => {
+  // 1. False open-popover cases: pointer-events:none fade, empty gradient indicator, screenshot container, <12px sliver, inset shadow
+  const falsePopBand = await band(`<div style="position:relative;width:360px;height:260px;background:#fff;overflow:hidden">
+    <span style="position:absolute;left:-40px;top:10px;width:440px;height:80px;z-index:2;pointer-events:none;background:linear-gradient(90deg,transparent,#000)"></span>
+    <div style="position:relative;width:120px;height:60px;overflow:hidden;margin-top:95px">
+      <div style="position:absolute;left:0;right:0;bottom:-4px;height:24px;z-index:2;background:linear-gradient(transparent,#fff)"></div>
+    </div>
+    <div aria-label="Screenshot of app workspace" style="position:relative;width:240px;height:60px;overflow:hidden;margin-top:8px">
+      <div style="position:absolute;right:-30px;top:4px;width:180px;height:48px;z-index:3;background:#111;color:#fff;box-shadow:0 4px 12px rgba(0,0,0,0.3)">Preview card</div>
+    </div>
+    <div style="width:240px;height:80px;overflow:hidden;margin-top:8px">
+      <div style="width:240px;height:92px;background:rgba(255,255,255,0.2);box-shadow:inset 0 0 0 1px rgba(0,0,0,0.15)">Demo frame</div>
+    </div>
+  </div>`);
+  const falsePopReport = calibrateSnapshot(buildMeasurementSnapshot([falsePopBand]));
+  assert.deepEqual(
+    [...falsePopReport.drc.violations, ...falsePopReport.dfm.needs_review].filter((x) => x.category === "layer-clipping"),
+    [],
+    JSON.stringify(falsePopReport),
+  );
+
+  // 2. Scrollable fixed dialog inside overflow-y:auto backdrop -> 0 layer-clipping
+  const scrollDialogBand = await band(`<div style="position:fixed;inset:0;overflow-y:auto;background:rgba(0,0,0,0.4);padding:16px">
+    <section role="dialog" style="background:#fff;width:320px;height:600px;box-shadow:0 12px 32px rgba(0,0,0,0.2);padding:16px">Tall scrollable pricing dialog</section>
+  </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([scrollDialogBand])).drc.violations.filter((v) => v.category === "layer-clipping"),
+    [],
+  );
+
+  // 3. Masked fade horizontal carousel & fixed negative-inset rotated tab -> 0 horizontal-overflow
+  const maskedAndTabBand = await band(`<div style="width:400px;overflow-x:hidden;mask-image:linear-gradient(90deg,#000 80%,transparent);-webkit-mask-image:linear-gradient(90deg,#000 80%,transparent)">
+    <div style="display:flex;gap:12px">
+      <div style="flex:0 0 220px;height:80px;background:#eee;padding:8px">Card 1</div>
+      <div style="flex:0 0 220px;height:80px;background:#eee;padding:8px">Card 2 masked fade</div>
+    </div>
+  </div>
+  <div style="position:fixed;left:-16px;top:140px;rotate:-8deg;z-index:20">
+    <a href="#toggle" style="display:block;width:110px;height:56px;background:#fff;border:2px solid #111;padding:6px;font:600 12px Arial;color:#111">EDGE TAB</a>
+  </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([maskedAndTabBand])).drc.violations.filter((v) => v.category === "horizontal-overflow"),
+    [],
+  );
+});
+test("CSS pseudo-element icons, tight display headings, rotated empty-AABB corners, corner ribbons, dashed-border cards, and transparent full-span wrappers stay clean", async () => {
+  // 1. Button with leading CSS ::before/::after chevron icon (no SVG) -> classified as icon-text and centered
+  const pseudoBtnBand = await band(`<style>
+    .cta{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:144px;height:44px;padding:0 24px;border-radius:6px;background:#165dff;color:#fff;font:500 15px Arial;text-decoration:none}
+    .chev{position:relative;display:inline-block;width:14px;height:14px}
+    .chev::before{content:"";position:absolute;left:2px;top:3px;width:7px;height:7px;border-top:2px solid #fff;border-right:2px solid #fff;transform:rotate(45deg)}
+  </style>
+  <div style="padding:16px;background:#fff"><a class="cta" href="#start"><span class="chev"></span><span>Get Started</span></a></div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([pseudoBtnBand])).dfm.needs_review.filter((r) => r.category === "optical-centering"),
+    [],
+    JSON.stringify(calibrateSnapshot(buildMeasurementSnapshot([pseudoBtnBand])).dfm.needs_review),
+  );
+
+  // 2. Tight display heading (line-height: 1.0, font-size: 44px) wrapping across 2 lines with zero ink overlap -> 0 layout-overlap
+  const tightH1Band = await band(`<div style="width:280px;padding:16px;background:#09090b;color:#f8fafc">
+    <h1 style="margin:0;font:600 44px/44px Arial"><span>Build software</span> <span>faster today</span></h1>
+  </div>`);
+  assert.deepEqual(
+    [...calibrateSnapshot(buildMeasurementSnapshot([tightH1Band])).drc.violations, ...calibrateSnapshot(buildMeasurementSnapshot([tightH1Band])).dfm.needs_review].filter(
+      (x) => x.category === "layout-overlap",
+    ),
+    [],
+  );
+
+  // 3. Rotated display span whose inflated AABB touches adjacent paragraph in empty corner -> 0 layout-overlap
+  const rotBand = await band(`<div style="position:relative;width:360px;height:200px;background:#efefef;color:#111">
+    <p style="position:absolute;right:12px;top:16px;width:110px;margin:0;font:14px/18px Arial">Short side copy above</p>
+    <span style="position:absolute;left:12px;top:76px;display:inline-block;font:900 72px/64px Arial;rotate:-5deg">BOLD</span>
+  </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([rotBand])).drc.violations.filter((v) => v.category === "layout-overlap"),
+    [],
+  );
+
+  // 4. Corner-anchored negative-offset ribbon badge ("HOT") on a card -> 0 layout-overlap
+  const ribbonBand = await band(`<div style="position:relative;width:280px;height:140px;margin:20px">
+    <a href="#pro" style="display:block;width:280px;height:140px;padding:16px;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#111;text-decoration:none;font:600 15px Arial">Pro Plan Card</a>
+    <div style="position:absolute;top:8px;right:-8px;padding:2px 8px;height:22px;background:#ef4444;color:#fff;font:600 12px/18px Arial">HOT</div>
+  </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([ribbonBand])).drc.violations.filter((v) => v.category === "layout-overlap"),
+    [],
+  );
+
+  // 5. Dashed-border white card on white background -> border stroke sampled in full/a11y profile -> 0 card contrast-blend
+  const dashedCardBand = await band(`<div style="padding:20px;background:#ffffff">
+    <div style="width:260px;height:100px;padding:16px;background:#ffffff;border:1px dashed #94a3b8;border-radius:8px;color:#0f172a;font:14px Arial">Dashed upload dropzone</div>
+  </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([dashedCardBand]), { profile: "full" }).drc.violations.filter((v) => v.category === "contrast-blend"),
+    [],
+  );
+
+  // 6. Transparent full-height flex centering wrapper inside bordered navbar -> 0 intrusion-collision
+  const navbarBand = await band(`<div style="position:relative;width:360px;height:76px;border:1px solid rgba(0,0,0,0.2);background:#fff">
+    <div style="position:absolute;right:12px;top:0;height:74px;display:flex;align-items:center;gap:8px">
+      <a href="#login" style="font:14px Arial;color:#111;text-decoration:none">Log in</a>
+    </div>
+  </div>`);
+  assert.deepEqual(
+    calibrateSnapshot(buildMeasurementSnapshot([navbarBand])).drc.violations.filter((v) => v.category === "intrusion-collision"),
+    [],
   );
 });

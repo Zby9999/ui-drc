@@ -1,8 +1,14 @@
 import { overlapRatio } from "./geometry.mjs";
 export const PREVIEW_RULES = Object.freeze([]);
 export const DEFAULT_POLICY = Object.freeze({
+  profile: "geometry",
   optical: Object.freeze({ ruler: "hybrid", wHostFloor: 0.22, loupeOuterTicks: false }),
-  drc: Object.freeze({ cardBorderMinContrast: 1.07, trackMinContrast: 1.07, textMinContrast: 1.85 }),
+  drc: Object.freeze({
+    cardBorderMinContrast: 1.07,
+    trackMinContrast: 1.07,
+    textMinContrast: 1.85,
+    geometryTextMinContrast: 1.4,
+  }),
   dfm: Object.freeze({ maxReviewItems: 3, maxLoupeTokens: 300 }),
   guards: Object.freeze({
     suppressOccludedByBackdrop: true,
@@ -22,7 +28,9 @@ export const DEFAULT_POLICY = Object.freeze({
   includePreview: false,
 });
 
-function classify({ category, metrics: m, flags: f }, p) {
+function classify(row, p, ctx = {}) {
+  const { category, metrics: m, flags: f, geometry: geom } = row;
+  const { viewportH = 0, isViewportScan = true } = ctx;
   const review = (label, value, score, unit = "px") => ({
     observation: label + " " + value + unit + ".",
     delta: value + unit,
@@ -46,6 +54,8 @@ function classify({ category, metrics: m, flags: f }, p) {
   const offset = (label, value, min = 3.5) => {
     if (Math.abs(value) >= min) return review(label, value, Math.abs(value) / min);
   };
+  const isContrastRule = category === "contrast-blend" || category === "overlay-contrast";
+  if (p.profile === "a11y" && !isContrastRule) return;
   switch (category) {
     case "optical-centering": {
       const rulers = m.opticalRulers;
@@ -54,14 +64,40 @@ function classify({ category, metrics: m, flags: f }, p) {
       const r = rulers[key];
       const rawY = r.vDeltaPx ?? r.vOffsetPx;
       const y = f.isVerticallyCentered === false ? 0 : rawY;
-      const padHAsym = Math.abs((m.padLeftPx ?? 0) - (m.padRightPx ?? 0)) >= 4;
+      if (
+        f.isUnderlineTab ||
+        (m.padTopPx === 0 && m.padLeftPx === 0 && m.padRightPx === 0 && (m.padBottomPx ?? 0) >= 4 && y < 0)
+      )
+        return;
+      if (p.optical.ruler === "hybrid" && rulers.controlKind === "single-icon") {
+        if (f.isAriaHidden) return;
+        const m1 = rulers.m1;
+        if (
+          m1 &&
+          Math.abs(m1.vDeltaPx) <= 3.5 &&
+          Math.abs(m1.hDeltaPx) <= 3.5 &&
+          Math.abs((r.vOffsetPx ?? r.vDeltaPx) - m1.vDeltaPx) >= 4 &&
+          Math.abs((r.hOffsetPx ?? r.hDeltaPx) - m1.hDeltaPx) >= 4
+        )
+          return;
+      }
+      const padHAsym = Math.abs((m.padLeftPx ?? 0) - (m.padRightPx ?? 0)) >= 2;
       const padVAsym = Math.abs((m.padTopPx ?? 0) - (m.padBottomPx ?? 0)) >= 2;
       const anchored =
         f.isHorizontallyCentered === false ||
         (g.suppressLeftSquareAnchor && f.isLeftSquareAnchoredRow) ||
         (g.suppressSplitButtonHorizontal && f.isSplitButtonHalf) ||
         (f.hasInlineShortcutChild && !padHAsym);
-      const x = anchored ? 0 : (r.hDeltaPx ?? r.hOffsetPx);
+      const rawX = anchored ? 0 : (r.hDeltaPx ?? r.hOffsetPx);
+      const outerHDelta = rulers.m1?.hDeltaPx;
+      const x =
+        p.optical.ruler === "hybrid" &&
+        rulers.controlKind === "icon-text" &&
+        !padHAsym &&
+        outerHDelta != null &&
+        Math.abs(outerHDelta) < 4
+          ? 0
+          : rawX;
       const xMin =
         p.optical.ruler === "hybrid" && rulers.controlKind === "icon-text" && !padHAsym ? 6 : 4;
       const yMin =
@@ -82,13 +118,24 @@ function classify({ category, metrics: m, flags: f }, p) {
         : offset("Vertical ink margin difference measures", y, yMin);
     }
     case "icon-alignment":
-      if (p.optical.ruler === "hybrid" && f.isShapeSkewDominated) return;
+      if (
+        (p.optical.ruler === "hybrid" && f.isShapeSkewDominated) ||
+        f.isSuperscriptUnitGlyph ||
+        (m.labelHeightPx != null && m.labelHeightPx <= 5 && (m.iconHeightPx ?? 0) >= m.labelHeightPx * 1.8) ||
+        f.clippedByViewportBottom ||
+        (isViewportScan &&
+          viewportH > 0 &&
+          geom?.viewportBbox &&
+          geom.viewportBbox.y + geom.viewportBbox.height > viewportH + 2)
+      )
+        return;
       return offset(
         "Icon and label center offset measures",
         p.optical.ruler === "hybrid" ? m.iconOffsetPx : m[p.optical.ruler + "OffsetPx"],
         2,
       );
     case "corner-inset":
+      if (f.isAriaHidden || f.isDecorativeGraphic) return;
       return offset("Paired inset difference measures", m.cornerInsetDeltaPx);
     case "concentric-radius":
       if (
@@ -102,6 +149,7 @@ function classify({ category, metrics: m, flags: f }, p) {
         return;
       return offset("Inner radius differs from the concentric radius by", m.concentricRadiusDeltaPx);
     case "sibling-alignment":
+      if (m.groupKind === "toolbar-row" && (f.isTallCardGrid || (geom?.captureBox?.height ?? 0) >= 96)) return;
       return offset("Center offset from the sibling median measures", m.siblingDriftPx);
     case "media-object-balance": {
       if (f.isAriaHidden || f.isTopAligned || Math.abs(m.topOffsetPx) <= 4 || Math.abs(m.centerOffsetPx) <= 3.5)
@@ -113,10 +161,19 @@ function classify({ category, metrics: m, flags: f }, p) {
       const score = (Math.abs(m.centerOffsetPx) / 4.5) * (hasBottomOverhang && hasPeerDrift ? 1.25 : 1);
       return review("Media row content center offset measures", m.centerOffsetPx, score);
     }
-    case "micro-clip":
+    case "micro-clip": {
+      const vpFoldClip =
+        isViewportScan &&
+        viewportH > 0 &&
+        geom?.viewportBbox &&
+        geom.viewportBbox.y + geom.viewportBbox.height > viewportH - 1 &&
+        geom.parentCaptureBox &&
+        Math.abs(geom.parentCaptureBox.y + geom.parentCaptureBox.height - viewportH) <= 2;
       if (
         !f.hasLineClamp &&
         !f.isAriaHidden &&
+        !f.clippedByViewportBottom &&
+        !vpFoldClip &&
         m.microClipPx <= 5 &&
         (m.inkTouchesClipEdge || m.microClipPx >= 1)
       )
@@ -126,10 +183,18 @@ function classify({ category, metrics: m, flags: f }, p) {
           (m.microClipPx / 3) * (m.inkTouchesClipEdge ? 1 : 0.65),
         );
       return;
+    }
     case "overlay-contrast":
+      if (f.isDisabled || f.hasShadow || f.isAriaHidden) return;
+      if (m.contrastRatio < p.drc.geometryTextMinContrast)
+        return block(
+          "Overlay text contrast measures",
+          m.contrastRatio,
+          "Increase foreground contrast against the background.",
+          ":1",
+        );
+      if (p.profile === "geometry") return;
       if (
-        !f.isDisabled &&
-        !f.hasShadow &&
         m.contrastRatio <= 2.5 &&
         (f.isControlOrPill || f.isControlOrHeading || m.contrastRatio < p.drc.textMinContrast)
       )
@@ -145,7 +210,7 @@ function classify({ category, metrics: m, flags: f }, p) {
           );
         return;
       }
-      if (f.involvesClippedText) return;
+      if (f.involvesClippedText || f.zeroInkOverlap || f.rotatedEmptyAabb || f.isCornerRibbonBadge) return;
       if (m.kind === "text-field-surface") {
         if (f.isAriaHidden || m.overlapYRatio < 0.45) return;
         if (m.overlapXPx >= 3)
@@ -159,6 +224,7 @@ function classify({ category, metrics: m, flags: f }, p) {
         return;
       }
       if (m.kind === "text-text") {
+        if (f.isAriaHidden) return;
         const strongRowTouch = m.overlapYPx >= 2.5 && m.overlapXPx >= 12 && m.overlapYRatio >= 0.15;
         if (m.overlapXPx < 3 || (m.overlapYRatio < 0.2 && !strongRowTouch)) return;
         if (m.overlapYRatio < 0.28)
@@ -171,6 +237,11 @@ function classify({ category, metrics: m, flags: f }, p) {
       );
     case "vertical-clipping": {
       if (f.hasLineClamp || (f.isAriaHidden && !f.hasVisibleSiblingLineInClip)) return;
+      if (
+        f.scrolledAboveTop ||
+        (m.topClipPx > 0 && m.bottomClipPx < 0 && f.clippedFullLine && (geom?.viewportBbox?.y ?? 0) < 0)
+      )
+        return;
       const scrollOver =
         m.scrollHeightPx != null && m.containerHeightPx != null ? m.scrollHeightPx - m.containerHeightPx : 0;
       const lineBoxOver =
@@ -186,7 +257,14 @@ function classify({ category, metrics: m, flags: f }, p) {
           ),
           measurements,
         };
-      if (effClipPx >= 3.5)
+      const vpFoldClip =
+        isViewportScan &&
+        viewportH > 0 &&
+        geom?.viewportBbox &&
+        geom.viewportBbox.y + geom.viewportBbox.height > viewportH - 1 &&
+        geom.parentCaptureBox &&
+        Math.abs(geom.parentCaptureBox.y + geom.parentCaptureBox.height - viewportH) <= 2;
+      if (effClipPx >= 3.5 && !vpFoldClip)
         return {
           ...review("Text extends past the vertical clip by", effClipPx, effClipPx / 3.5),
           measurements,
@@ -194,7 +272,13 @@ function classify({ category, metrics: m, flags: f }, p) {
       return;
     }
     case "horizontal-overflow": {
-      if (f.hasEllipsis || (g.suppressScrollableOverflowX && f.insideHorizontalScroll)) return;
+      if (
+        f.hasEllipsis ||
+        (g.suppressScrollableOverflowX && f.insideHorizontalScroll) ||
+        f.insideMaskedFade ||
+        f.isIntentionalFixedEdgeTab
+      )
+        return;
       const hard = m.kind === "non-ellipsis-clip";
       if (m.overflowPx >= (hard ? 4 : 5))
         return block(
@@ -212,7 +296,8 @@ function classify({ category, metrics: m, flags: f }, p) {
         f.isFullHostOverlay ||
         f.isSmallBadgeDot ||
         f.insideControl ||
-        f.isAriaHidden
+        f.isAriaHidden ||
+        (m.edge === "top" && m.clearancePx <= -6 && m.oppositeGapPx >= 100 && (m.elementHeightPx ?? 0) <= 64)
       )
         return;
       if (m.clearancePx <= 2)
@@ -232,13 +317,21 @@ function classify({ category, metrics: m, flags: f }, p) {
         );
       return;
     case "layer-clipping":
-      if (f.isAriaHidden) return;
-      if (m.kind === "open-popover" && m.layerClipPx > 0)
+      if (f.isAriaHidden || f.inScrollYContainer) return;
+      if (m.kind === "open-popover" && m.layerClipPx > 0) {
+        if (
+          f.isViewportRootClip &&
+          m.edge === "bottom" &&
+          viewportH > 0 &&
+          (geom?.viewportBbox?.height ?? 0) > viewportH
+        )
+          return;
         return block(
           "Popover extends beyond the clip by",
           m.layerClipPx,
           "Move the popover outside the clipping ancestor.",
         );
+      }
       if (m.kind === "elevation-shadow" && f.isViewportRootClip) return;
       if (m.layerClipPx >= 1)
         return review("Layer extends beyond the clip by", m.layerClipPx, m.layerClipPx / 3);
@@ -246,7 +339,17 @@ function classify({ category, metrics: m, flags: f }, p) {
   }
   if (category === "contrast-blend") {
     const r = m.contrastRatio;
-    if (f.isDisabled || f.hasShadow) return;
+    if (f.isDisabled || f.hasShadow || f.isAriaHidden) return;
+    if (p.profile === "geometry") {
+      if (m.kind === "text" && r < p.drc.geometryTextMinContrast)
+        return block(
+          "Text contrast measures",
+          r,
+          "Increase foreground contrast against the background.",
+          ":1",
+        );
+      return;
+    }
     if (m.kind === "text") {
       if (r < p.drc.textMinContrast)
         return block(
@@ -345,6 +448,7 @@ function mergePolicy(policy = {}) {
       merged[k] = policy[k] !== undefined ? policy[k] : v;
     }
   }
+  if (!["geometry", "a11y", "full"].includes(merged.profile)) throw Error("Invalid profile");
   return merged;
 }
 
@@ -367,7 +471,10 @@ export function calibrateSnapshot(snapshot, policy = {}, waivers = []) {
       if (!p.includePreview) continue;
       if (isBuiltInPreview && explicitPreview.size > 0 && !isExplicitPreview) continue;
     }
-    const result = classify(row, p);
+    const result = classify(row, p, {
+      viewportH: snapshot.meta?.viewport?.height ?? 0,
+      isViewportScan: !snapshot.meta?.captureMode || snapshot.meta.captureMode === "viewport",
+    });
     if (!result) continue;
     const selector = row.geometry.selector;
     const attr = rules?.includes(row.category);

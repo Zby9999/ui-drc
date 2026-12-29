@@ -14,6 +14,40 @@ test("cold help documents the snapshot interface within 50ms", (t) => {
   t.diagnostic("help ms " + ms);
   assert.ok(ms <= 50);
   assert.match(help, /--dump-snapshot/);
+  assert.match(help, /--profile geometry\|a11y\|full/);
+});
+test("DOM collection runs before baseStyle so transition-all SVGs remain visible to optical-centering", async (t) => {
+  const dir = mkdtempSync(".trans-svg-");
+  const server = createServer((req, res) =>
+    res.end(`<!doctype html><style>body{margin:0;background:#fff;padding:24px}
+      #btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 18px;border:0;border-radius:999px;background:#eef2ff;color:#111;font:500 15px Arial}
+      #btn svg{width:16px;height:16px;transition:all 150ms ease}
+    </style>
+    <button id="btn"><span aria-hidden="true" style="display:inline-flex"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16"/></svg></span><span>Copy prompt</span></button>`),
+  );
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const file = dir + "/snap.json";
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    bin,
+    "inspect",
+    "http://127.0.0.1:" + server.address().port,
+    "--viewport",
+    "400x200",
+    "--dump-snapshot",
+    file,
+    "--no-crops",
+    "--no-daemon",
+    "--json",
+  ]);
+  const report = JSON.parse(stdout);
+  const snap = JSON.parse(readFileSync(file, "utf8"));
+  const oc = snap.measurements.find((m) => m.geometry.selector === "#btn" && m.category === "optical-centering");
+  assert.equal(oc?.metrics?.opticalRulers?.controlKind, "icon-text");
+  assert.deepEqual(report.dfm.needs_review, []);
 });
 
 test("selector follows scroll and replays the measured snapshot offline", async (t) => {
