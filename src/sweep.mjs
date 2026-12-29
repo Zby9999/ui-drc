@@ -47,11 +47,28 @@ function isUnsafeHref(rawHref) {
   return false;
 }
 
+function safeDecodeURIComponent(str) {
+  let cur = str;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const decoded = decodeURIComponent(cur);
+      if (decoded === cur) break;
+      cur = decoded;
+    } catch {
+      break;
+    }
+  }
+  return cur;
+}
+
 export function isUnsafeUrl(urlObj) {
   if (!["http:", "https:"].includes(urlObj.protocol)) return true;
-  const pathname = normalizePathname(urlObj.pathname);
+  const pathname = normalizePathname(safeDecodeURIComponent(urlObj.pathname));
   if (DANGEROUS_PATH_RE.test(pathname)) return true;
-  if (urlObj.search && DANGEROUS_QUERY_RE.test(urlObj.search)) return true;
+  if (urlObj.search) {
+    const decodedSearch = safeDecodeURIComponent(urlObj.search);
+    if (DANGEROUS_QUERY_RE.test(urlObj.search) || DANGEROUS_QUERY_RE.test(decodedSearch)) return true;
+  }
   if (BINARY_EXT_RE.test(pathname)) return true;
   return false;
 }
@@ -168,7 +185,11 @@ function loadStorageState(input) {
         "[ui-drc] Warning: --storage-state file is world-readable (chmod 600 recommended).\n",
       );
     }
-    state = JSON.parse(readFileSync(absPath, "utf8"));
+    try {
+      state = JSON.parse(readFileSync(absPath, "utf8"));
+    } catch {
+      throw Error("Invalid storageState JSON file");
+    }
   } else if (typeof input === "object") {
     state = input;
   } else {
@@ -196,7 +217,11 @@ function loadStorageState(input) {
         : host === domain;
       if (!hostMatch) continue;
       const cookiePath = c.path || "/";
-      if (!pathname.startsWith(cookiePath)) continue;
+      const pathMatch =
+        cookiePath === "/" ||
+        pathname === cookiePath ||
+        (cookiePath.endsWith("/") ? pathname.startsWith(cookiePath) : pathname.startsWith(cookiePath + "/"));
+      if (!pathMatch) continue;
       pairs.push(`${c.name}=${c.value}`);
     }
     return pairs.length ? pairs.join("; ") : undefined;
@@ -348,7 +373,20 @@ async function discoverAutoRoutes(originUrl, { maxPages, maxPerTemplate, include
       });
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get("location");
-        if (loc) enqueueCandidate(new URL(loc, u).href, current.depth + 1, queue);
+        if (loc) {
+          try {
+            const dest = new URL(loc, u);
+            if (dest.origin !== origin || isUnsafeUrl(dest)) {
+              const idx = discoveredOrder.findIndex((r) => r.sanitizedUrl === current.sanitizedUrl);
+              if (idx >= 0) discoveredOrder.splice(idx, 1);
+              skippedUrls += 1;
+              continue;
+            }
+            enqueueCandidate(dest.href, current.depth + 1, queue);
+          } catch {
+            skippedUrls += 1;
+          }
+        }
         continue;
       }
       if (!res.ok) continue;
@@ -633,6 +671,34 @@ export async function sweepSite(originUrl, options = {}) {
               ...(storageState ? { storageState } : {}),
             });
             const page = await context.newPage();
+            const taskOrigin = new URL(task.navUrl).origin;
+            await page.route("**/*", async (route) => {
+              const req = route.request();
+              if (req.isNavigationRequest() && req.frame() === page.mainFrame()) {
+                try {
+                  let nextUrl = req.url();
+                  for (let hop = 0; hop < 6; hop++) {
+                    const target = new URL(nextUrl);
+                    if (isUnsafeUrl(target) || target.origin !== taskOrigin) {
+                      return route.abort("blockedbyclient");
+                    }
+                    const res = await route.fetch({ url: target.href, maxRedirects: 0 });
+                    const status = res.status();
+                    if (status >= 300 && status < 400) {
+                      const loc = res.headers()["location"];
+                      if (!loc) return route.fulfill({ response: res });
+                      nextUrl = new URL(loc, target).href;
+                      continue;
+                    }
+                    return route.fulfill({ response: res });
+                  }
+                  return route.abort("blockedbyclient");
+                } catch {
+                  return route.abort("blockedbyclient");
+                }
+              }
+              return route.continue();
+            });
             const navStart = performance.now();
             await page.goto(task.navUrl, {
               waitUntil: "domcontentloaded",

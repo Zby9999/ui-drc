@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -234,4 +234,28 @@ test("CLI ui-drc stats --help, --json, --dir, --days work fast with zero third-p
 
   // Invalid --days exits non-zero
   await assert.rejects(() => runCli(["stats", "--dir", repo, "--days", "0"]));
+});
+
+test("appendTelemetry appends telemetry.jsonl to pre-existing incomplete .ui-drc/.gitignore", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "ui-drc-gitignore-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+
+  mkdirSync(join(repo, ".ui-drc"), { recursive: true });
+  writeFileSync(join(repo, ".ui-drc", ".gitignore"), "*.png\n", "utf8");
+
+  appendTelemetry(repo, {
+    ts: Date.now(),
+    url: "http://127.0.0.1:3000/dashboard",
+    mode: "shadow",
+    outcome: "clean",
+    drcCategories: [],
+    dfmCategories: [],
+    waivedCount: 0,
+    durationMs: 120,
+    wouldBlock: false,
+  });
+
+  const ignoreText = readFileSync(join(repo, ".ui-drc", ".gitignore"), "utf8");
+  assert.match(ignoreText, /^\*\.png$/m);
+  assert.match(ignoreText, /^telemetry\.jsonl$/m);
 });

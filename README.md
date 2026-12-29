@@ -174,7 +174,33 @@ npm test
 UI_DRC_BENCH=1 node --test --test-name-pattern='skip-path p95' tests/hooks.test.mjs
 ```
 
-### Measured `v1.0.0` Benchmarks (`fast` mode: `0` API calls, `0` tokens, `$0`)
+### Measured `v1.1.0` Benchmarks (`fast` mode: `0` API calls, `0` tokens, `$0`)
+
+#### Real-Web Crater Corpus (50 HAR-Pinned Production Websites, 8 Strata, 100% Offline Replay)
+
+Every emitted real-web alert was independently triaged on 2× crops / `LoupeStrip` and viewport renders by `codex / gpt-6.3-astra (medium)`. **Zero post-unseal threshold tuning** was performed after unsealing the 20-site Holdout v2 split.
+
+| Split | Sites | Profile | Hard DRC eFPR (`TRUE_FP` views) | DFM View FP Rate | Silent Sites (`0/0`) | Latency (`p50` / `p95`) | Offline Replay Parity |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Crater-Dev (`v1.0.0` baseline) | 30 | legacy | 26.7% (8/30, 48 FPs) | 40.0% (12/30) | 12/30 (40.0%) | 743 / 1,567 ms | 30/30 (`2.86 ms`) |
+| **Crater-Dev (`v1.1.0`)** | 30 | `geometry` | **0.0%** (0/30; 1 borderline) | **3.3%** (1/30; 1 borderline) | **27/30 (90.0%)** | 763 / 1,468 ms | **30/30 (`1.81 ms`)** |
+| **Sealed Crater-Holdout v2 (one-time unseal)** | 20 | `geometry` | **20.0%** (4/20, 23 FPs)\* | **25.0%** (5/20, 9 FPs) | **12/20 (60.0%)** | 740 / 1,305 ms | **20/20 (`1.97 ms`)** |
+| Sealed Crater-Holdout v2 (offline replay) | 20 | `full` | 5/20 raw DRC views (24 alerts) | 9/20 raw DFM views (15 alerts) | — | offline | 20/20 |
+
+\* On unseen public sites, `3/3` mobile (`375×812`) views and `2/2` tech-docs views were `0/0` silent. The 4 unseen Hard DRC FP sites expose four clear universal-physics targets reserved for `v1.2` (left untuned in `v1.1.0` to preserve strict holdout integrity): `1px` screen-reader-only (`sr-only`) nav spans on `apple.com` (12 alerts), `aria-hidden` off-canvas hero showcase grids on `radix-ui.com` (9 alerts), a centered `14×14` switch thumb inside a track on `element-plus.org` (1 alert), and a `2px` inline-block heading link line-box graze on `neon.tech` (1 alert).
+
+#### Real-Web Mutation Recall & Core Regression Suites
+
+| Suite | Scope | Key Result (`--profile geometry`, `0` tokens) |
+| --- | --- | --- |
+| **Crater-Dev Real-Web Mutants** | 36 subtle CSS/DOM mutants on 15 clean sites (6 defect families) | **97.2% (35/36)** strict localized kill rate (`+2.8pp` vs `v1.0.0` `34/36`; DRC `18/36`, DFM `18/36`, `100%` locHit on detected) |
+| **Unseen Holdout v2 Mutants** | 12 cross-family subtle mutants on 5 clean unseen sites | **83.3% (10/12)** localized kill rate (`5` DRC + `5` DFM, `0` external requests) |
+| **140-View `dev-v11`** | 67 dirty / 73 clean synthetic + real-app views | **0.0% (0/73)** Hard DRC FPR, **100.0%** DRC precision, **2.7% (2/73)** DFM FPR, **83.6% (56/67)** combined recall (`56/56` non-a11y), `0` failedChecks |
+| **10-View Arena** | 6 dirty / 4 clean regression views | **100.0% (6/6)** recall, **0.0% (0/4)** FPR, **100.0% (6/6)** locHit, `0` failedChecks |
+| **ZBY 15-Screen Offline Snapshots** | 15 production app states | **4/4** confirmed real catches retained; Hard DRC `31 → 18`, DFM `27 → 8` (`32.9 ms` offline replay) |
+| **Unit & Integration Suite (`npm test`)** | 147 tests (`--test-concurrency=3`) | **147/147 pass** (`--help` `<= 50 ms`, warm `--selector` `221 ms`, `stats --json` `31 ms`, 16-screen `sweep` `<= 4.0 s`) |
+
+### Measured `v1.0.0` Benchmarks (Historical Reference)
 
 Evaluated across 94 Dev screens (3× runs, `std = 0` on all accuracy metrics), 10 Arena blind regression screens, and a one-time unsealed 46-screen Locked Holdout (zero post-unseal threshold tuning):
 

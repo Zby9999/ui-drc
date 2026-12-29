@@ -33,15 +33,27 @@ export function sanitizeUrlPath(urlOrPath) {
   }
 }
 
+const MIN_BYTES_PER_TELEMETRY_LINE = 40;
+
 function ensureGitignored(dir) {
   mkdirSync(dir, { recursive: true });
   const ignoreFile = join(dir, ".gitignore");
   if (!existsSync(ignoreFile)) {
     try {
       writeFileSync(ignoreFile, "*\n", { flag: "wx", mode: 0o644 });
+      return;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
     }
+  }
+  const existing = readFileSync(ignoreFile, "utf8");
+  const lines = existing
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"));
+  if (!lines.includes("*") && !lines.includes("telemetry.jsonl") && !lines.includes("/telemetry.jsonl")) {
+    const prefix = existing.length && !existing.endsWith("\n") ? "\n" : "";
+    appendFileSync(ignoreFile, `${prefix}telemetry.jsonl\n`, { encoding: "utf8", mode: 0o644 });
   }
 }
 
@@ -93,7 +105,7 @@ export function appendTelemetry(repoDir, entry, options = {}) {
     wouldBlock: Boolean(entry?.wouldBlock),
   };
   appendFileSync(file, JSON.stringify(record) + "\n", { encoding: "utf8", mode: 0o600 });
-  if (statSync(file).size > maxBytes || statSync(file).size > maxLines * 40) {
+  if (statSync(file).size > maxBytes || statSync(file).size > maxLines * MIN_BYTES_PER_TELEMETRY_LINE) {
     rotateIfNeeded(file, maxLines, maxBytes);
   }
   return record;

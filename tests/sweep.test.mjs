@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { sweepSite } from "../src/sweep.mjs";
+import { isUnsafeUrl, sweepSite } from "../src/sweep.mjs";
 import { writeSweepHtmlReport } from "../src/report-html.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -591,4 +591,73 @@ test("CLI sweep auto-discovery collapses /blog/post-1..6 to <= 2, skips /logout 
   await xssPage.goto(pathToFileURL(join(xssDir, "index.html")).href, { waitUntil: "load" });
   assert.equal(await xssPage.evaluate(() => Boolean(window.__xss)), false);
   assert.equal(await xssPage.locator(".selector-code").first().textContent(), xssPayload);
+});
+
+test("sweep blocks URL-encoded destructive actions, redacts malformed storage-state errors, and blocks redirect to /logout", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ui-drc-sweep-sec-"));
+  let logoutHit = false;
+  let adminCookieOnAdministrator = false;
+  const server = createServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/logout") {
+      logoutHit = true;
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("logged out");
+      return;
+    }
+    if (u.pathname === "/trap-redirect") {
+      res.writeHead(302, { location: "/logout" });
+      res.end();
+      return;
+    }
+    if (u.pathname === "/administrator") {
+      if ((req.headers.cookie || "").includes("admin_only=1")) adminCookieOnAdministrator = true;
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<!doctype html><body><main>OK</main></body>");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end('<!doctype html><body><a href="/administrator">Admin</a><a href="/trap-redirect">Trap</a></body>');
+  });
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
+  // Encoded destructive paths & queries are rejected
+  assert.equal(isUnsafeUrl(new URL(`${origin}/?action=%64elete`)), true);
+  assert.equal(isUnsafeUrl(new URL(`${origin}/%6cogout`)), true);
+
+  // Malformed storage-state JSON does not leak secret excerpts into error output
+  const badAuth = join(dir, "bad-auth.json");
+  writeFileSync(badAuth, '{"cookies":[{"value":"SUPER_SECRET_LEAK_XYZ"', { mode: 0o600 });
+  await assert.rejects(
+    () => sweepSite(origin, { storageState: badAuth, noCrops: true }),
+    (err) => {
+      assert.match(err.message, /Invalid storageState JSON file/);
+      assert.doesNotMatch(err.message, /SUPER_SECRET_LEAK_XYZ/);
+      return true;
+    },
+  );
+
+  // Cookie path /admin must not leak to /administrator during discovery, and redirect to /logout is aborted
+  const authPath = join(dir, "auth.json");
+  writeFileSync(
+    authPath,
+    JSON.stringify({
+      cookies: [{ name: "admin_only", value: "1", domain: "127.0.0.1", path: "/admin" }],
+      origins: [],
+    }),
+    { mode: 0o600 },
+  );
+  const summary = await sweepSite(origin, {
+    storageState: authPath,
+    noCrops: true,
+    concurrency: 2,
+  });
+  assert.equal(adminCookieOnAdministrator, false);
+  assert.equal(logoutHit, false);
+  assert.ok(summary.totalScreens >= 2);
 });

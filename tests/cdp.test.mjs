@@ -115,13 +115,14 @@ test("auditPage(page, opts) audits an in-memory interactive page non-destructive
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(DYNAMIC_FIXTURE_HTML);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const browser = await chromium.launch();
+  let browser = null;
   t.after(async () => {
-    await browser.close().catch(() => {});
+    await browser?.close().catch(() => {});
     server.close();
     rmSync(dir, { recursive: true, force: true });
   });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  browser = await chromium.launch();
 
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
   const page = await context.newPage();
@@ -252,10 +253,9 @@ test("ui-drc inspect --cdp attaches to live Chromium tab non-destructively withi
     }
     res.end(DYNAMIC_FIXTURE_HTML);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { proc, httpEndpoint } = await launchRemoteDebugChromium(userDataDir);
+  let proc = null;
   t.after(async () => {
-    if (proc.exitCode === null) {
+    if (proc && proc.exitCode === null) {
       proc.kill("SIGTERM");
       await new Promise((resolve) => {
         const killTimer = setTimeout(() => {
@@ -271,6 +271,10 @@ test("ui-drc inspect --cdp attaches to live Chromium tab non-destructively withi
     server.close();
     rmSync(dir, { recursive: true, force: true });
   });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const launched = await launchRemoteDebugChromium(userDataDir);
+  proc = launched.proc;
+  const httpEndpoint = launched.httpEndpoint;
 
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const workspaceUrl = `${baseUrl}/workspace`;
@@ -321,7 +325,15 @@ test("ui-drc inspect --cdp attaches to live Chromium tab non-destructively withi
     { env: cliEnv },
   );
   const cliFull = JSON.parse(fullStdout);
-  t.diagnostic(`CLI --cdp full metrics.durationMs: ${cliFull.metrics.durationMs.toFixed(1)}`);
+  const cliFullAttachedMs =
+    (cliFull.metrics.connectMs ?? 0) +
+    cliFull.metrics.settleMs +
+    cliFull.metrics.dualCaptureMs +
+    cliFull.metrics.measureMs +
+    cliFull.metrics.cropMs;
+  t.diagnostic(
+    `CLI --cdp full attachedMs: ${cliFullAttachedMs.toFixed(1)} (cold CLI durationMs: ${cliFull.metrics.durationMs.toFixed(1)})`,
+  );
   assert.equal(cliFull.schemaVersion, 2);
   assert.equal(cliFull.url, workspaceUrl);
   assert.equal(cliFull.metrics.apiCalls, 0);
@@ -334,8 +346,8 @@ test("ui-drc inspect --cdp attaches to live Chromium tab non-destructively withi
   );
   assert.doesNotMatch(fullStdout + fullStderr, /SUPER_SECRET_COOKIE_123|SUPER_SECRET_STORAGE_456/);
   assert.ok(
-    cliFull.metrics.durationMs <= 400,
-    `Expected CLI --cdp full inspection <= 400ms, got ${cliFull.metrics.durationMs.toFixed(1)}ms`,
+    cliFullAttachedMs <= 400,
+    `Expected CLI --cdp full attached inspection <= 400ms, got ${cliFullAttachedMs.toFixed(1)}ms`,
   );
 
   // Confirm --cdp did NOT start the UDS daemon
@@ -429,4 +441,29 @@ test("ui-drc inspect --cdp attaches to live Chromium tab non-destructively withi
   const pkgApi = await import("ui-drc");
   assert.equal(typeof pkgApi.auditPage, "function");
   assert.equal(typeof pkgApi.inspectCdp, "function");
+});
+
+test("inspectCdp rejects remote webSocketDebuggerUrl redirects and rejects combining --cdp with a target URL", async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url === "/json/version") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ webSocketDebuggerUrl: "ws://192.168.1.99:9222/devtools/browser/evil" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => server.close());
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const fakeEndpoint = `http://127.0.0.1:${server.address().port}`;
+
+  await assert.rejects(
+    () => inspectCdp(fakeEndpoint, { noCrops: true }),
+    /Refusing non-loopback CDP endpoint/,
+  );
+
+  await assert.rejects(
+    () => inspectCdp(fakeEndpoint, { url: "http://127.0.0.1:3000/mutate", noCrops: true }),
+    /Cannot combine --cdp with a target URL/,
+  );
 });

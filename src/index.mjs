@@ -113,11 +113,31 @@ async function detachCdpBrowser(browser) {
   else if (typeof browser?.close === "function") await browser.close();
 }
 
+async function resolveValidatedCdpEndpoint(endpoint, allowRemoteCdp, remaining) {
+  const parsed = validateCdpEndpoint(endpoint, allowRemoteCdp);
+  if (allowRemoteCdp || parsed.protocol === "ws:" || parsed.protocol === "wss:") return endpoint;
+  const versionUrl = new URL("/json/version", parsed.origin);
+  const res = await fetch(versionUrl, {
+    redirect: "error",
+    signal: AbortSignal.timeout(Math.max(100, remaining())),
+  });
+  if (!res.ok) throw Error(`CDP endpoint discovery failed with HTTP ${res.status}`);
+  const meta = await res.json();
+  if (typeof meta?.webSocketDebuggerUrl !== "string" || !meta.webSocketDebuggerUrl)
+    throw Error("CDP endpoint /json/version did not return webSocketDebuggerUrl");
+  validateCdpEndpoint(meta.webSocketDebuggerUrl, false);
+  return meta.webSocketDebuggerUrl;
+}
+
 export async function inspectCdp(endpoint, options = {}) {
   const started = performance.now();
   validateCdpEndpoint(endpoint, Boolean(options.allowRemoteCdp));
   const { mode, profile, budgetMs } = validateCommonOptions(options);
-  if (options.url) new URL(options.url);
+  if (options.url) {
+    throw Error(
+      "Cannot combine --cdp with a target URL; --cdp attaches non-destructively to an open tab (use --tab-url <glob> to select a tab)",
+    );
+  }
   const deadline = Date.now() + budgetMs;
   const remaining = () => {
     const ms = deadline - Date.now();
@@ -127,25 +147,20 @@ export async function inspectCdp(endpoint, options = {}) {
   const preload = Promise.all([import("./capture.mjs"), import("./calibrate.mjs"), import("./crops.mjs")]);
   const { chromium } = await import("playwright");
   const connectStart = performance.now();
-  const browser = await chromium.connectOverCDP(endpoint, { timeout: remaining() });
+  const targetEndpoint = await resolveValidatedCdpEndpoint(endpoint, Boolean(options.allowRemoteCdp), remaining);
+  const browser = await chromium.connectOverCDP(targetEndpoint, { timeout: remaining() });
   await preload;
   try {
     const page = await selectCdpPage(browser, options.tabUrl);
     const connectMs = performance.now() - connectStart;
-    let navMs = 0;
-    if (options.url) {
-      const nav = performance.now();
-      await page.goto(options.url, { waitUntil: "domcontentloaded", timeout: remaining() });
-      navMs = performance.now() - nav;
-    }
     const response = await auditPage(page, {
       ...options,
-      url: options.url ?? page.url(),
+      url: page.url(),
       mode,
       profile,
       deadline,
-      attached: !options.url,
-      navMs,
+      attached: true,
+      navMs: 0,
     });
     response.metrics.connectMs = connectMs;
     response.metrics.durationMs = performance.now() - started;
