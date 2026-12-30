@@ -1001,11 +1001,23 @@ function textMeasurements(idx, band, emit) {
     for (const c of info.clips) {
       if (c.clip && !c.scrollX) overflow(a, t, c);
       if (!c.clipStrictY) continue;
-      if (idx.isScrolledOutBefore(a, t, info.chain.indexOf(c))) continue;
+      const cIdx = info.chain.indexOf(c);
+      if (idx.isScrolledOutBefore(a, t, cIdx)) continue;
       const topClipPx = c.y + c.border[0] - t.y,
         bottomClipPx = t.b - c.b + c.border[2],
         clipPx = max(topClipPx, bottomClipPx);
       if (clipPx < CAPTURE_FLOORS.verticalClipMinPx) continue;
+      // A line crossing a scrollport edge can be revealed unless the outer clip is tighter.
+      const crossesScrollFold = info.chain.slice(0, cIdx).some((sc) => {
+        if (!sc.scrollY || sc.scrollHeight <= sc.clientHeight + 1) return false;
+        if (bottomClipPx >= topClipPx) {
+          const edge = sc.b - sc.border[2];
+          return t.b > edge && c.b - c.border[2] >= edge - 2;
+        }
+        const edge = sc.y + sc.border[0];
+        return t.y < edge && c.y + c.border[0] <= edge + 2;
+      });
+      if (crossesScrollFold) continue;
       const hasVisibleSiblingLineInClip = info.parts.some(
         (other) =>
           other.owner === a &&

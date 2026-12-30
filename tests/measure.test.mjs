@@ -47,7 +47,8 @@ async function band(html) {
     content:
       "*{-webkit-text-fill-color:transparent!important}svg,img,canvas,[role=img]{visibility:hidden!important}",
   });
-  return { nodes, fullRaw, baseRaw: await shot(), capW: 400, capH: 300, imgW: 800, imgH: 600 };
+  const { width: capW, height: capH } = page.viewportSize();
+  return { nodes, fullRaw, baseRaw: await shot(), capW, capH, imgW: capW * 2, imgH: capH * 2 };
 }
 const category = (ms, c) => ms.filter((m) => m.category === c);
 test("immutable replay preserves both axes, geometry, mask and waiver without raw frames", async () => {
@@ -1280,4 +1281,36 @@ test("measure.mjs single-ownership scroll/clip guards: c.scrollY off-by-one, inn
     ["#tight-ring"],
     JSON.stringify(lcCrop),
   );
+});
+
+test("scroll fold suppresses only outer clips at a real vertical scroll boundary", async (t) => {
+  const original = page.viewportSize();
+  t.after(() => page.setViewportSize(original));
+  await page.setViewportSize({ width: 375, height: 812 });
+  const inspect = async (content, height = "100%") => {
+    const b = await band(`<div style="height:812px;overflow:hidden">
+      <main style="height:${height};overflow-y:auto;font:13px/15px Arial">${content}</main>
+    </div>`);
+    const main = b.nodes.find((n) => n.tag === "main");
+    const snapshot = buildMeasurementSnapshot([b]);
+    return { main, snapshot, ...calibrateSnapshot(snapshot) };
+  };
+  const long = '<div style="height:1000px"></div>';
+  const bottom = '<div style="padding-top:810px">Pricing</div>' + long;
+  const top = '<div style="position:relative;top:-9px">Pricing</div>';
+  const hardClip = (r) => assert.ok(category(r.drc.violations, "vertical-clipping").length > 0);
+
+  const short = await inspect(top);
+  assert.equal(short.main.scrollHeight, short.main.clientHeight);
+  hardClip(short);
+  hardClip(await inspect('<h2 style="height:22px;overflow:hidden;font:18px/22px Arial">First<br>Second</h2>' + long));
+  hardClip(await inspect(bottom, "815px"));
+
+  for (const content of [bottom, top + long]) {
+    const r = await inspect(content);
+    assert.ok(r.main.scrollHeight > r.main.clientHeight + 1);
+    assert.deepEqual(r.drc.violations, []);
+    assert.deepEqual(r.dfm.needs_review, []);
+    assert.deepEqual(category(r.snapshot.measurements, "micro-clip"), []);
+  }
 });
